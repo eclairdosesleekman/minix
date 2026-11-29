@@ -294,7 +294,7 @@ mfs4_journal_tx_get_meta(struct mfs4_journal_tx *tx,
 	memset(image, 0, sizeof(*image));
 	r = tx->io->read_block(tx->io->cookie, home_block, image->data);
 	if (r != 0)
-		return r < 0 ? -r : EIO;
+		return r;
 	image->home_block = home_block;
 	image->metadata_type = metadata_type;
 	tx->count++;
