@@ -241,7 +241,7 @@ mfs4_journal_tx_begin(struct mfs4_journal_tx *tx,
 		return EINVAL;
 	pending = mfs4_journal_pending(io);
 	if (pending < 0)
-		return -pending;
+		return pending;
 	if (pending)
 		return EBUSY;
 
