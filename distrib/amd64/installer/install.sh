@@ -330,7 +330,9 @@ fi
 if [ "$MFS_VERSION" = 3 ]; then
 	chmod 0755 "$MNT"
 fi
-mkdir -p "$MNT/usr" "$MNT/home"
+mkdir -p "$MNT/usr" "$MNT/home" || fail "mkdir on MFS$MFS_VERSION root failed"
+[ -d "$MNT/usr" ]  || fail "$MNT/usr was not created (mkdir reported success)"
+[ -d "$MNT/home" ] || fail "$MNT/home was not created"
 mount -t mfs "$USR_PART" "$MNT/usr" || fail "could not mount /usr"
 MOUNTED_USR=yes
 if [ "$HOME_ENABLED" = yes ]; then
