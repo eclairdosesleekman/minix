@@ -11,6 +11,6 @@ SRCS=	cache.c link.c \
 DPADD+=	${LIBMINIXFS} ${LIBFSDRIVER} ${LIBBDEV} ${LIBSYS}
 LDADD+= -lminixfs -lfsdriver -lbdev -lsys
 
-CPPFLAGS+= -DDEFAULT_NR_BUFS=1024 -D_SYSTEM=1
+CPPFLAGS+= -DDEFAULT_NR_BUFS=1024 -D_SYSTEM=1 -DMFS_SERVER=1
 
 .include <minix.service.mk>
