@@ -6,6 +6,10 @@
 
 #include "mfs4_xattr_core.h"
 
+#if defined(MFS_SERVER) && (ENODATA > 0 || ENOENT > 0 || EINVAL > 0)
+#error "MFS4 portable core compiled with userland (positive) errno inside the MFS server"
+#endif
+
 static size_t
 mfs4_xattr_align8(size_t value)
 {
