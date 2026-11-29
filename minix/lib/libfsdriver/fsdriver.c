@@ -42,6 +42,10 @@ void fsdriver_process(const struct fsdriver * __restrict fdp,
 			r = (fsdriver_callvec[call_nr])(fdp, m_ptr, &m_out);
 		else
 			r = ENOSYS;
+		if (r > 0) {
+		printf("fsdriver: POSITIVE error %d from call %u\n", r, call_nr);
+		r = -r;
+	}
 	} else
 		r = EINVAL;
 
