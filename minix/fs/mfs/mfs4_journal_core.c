@@ -259,8 +259,10 @@ mfs4_journal_tx_find_meta(struct mfs4_journal_tx *tx,
 {
 	uint32_t i;
 
-	if (tx == NULL || !tx->active || image_out == NULL)
+	if (tx == NULL || image_out == NULL)
 		return EINVAL;
+	if (!tx->active)
+		return ENOENT;
 	for (i = 0; i < tx->count; i++) {
 		if (tx->images[i].home_block == home_block) {
 			*image_out = tx->images[i].data;
