@@ -5,6 +5,10 @@
 
 #include "mfs4_orphan_core.h"
 
+#if defined(MFS_SERVER) && (ENODATA > 0 || ENOENT > 0 || EINVAL > 0)
+#error "MFS4 portable core compiled with userland (positive) errno inside the MFS server"
+#endif
+
 int
 mfs4_orphan_state_validate(const uint8_t state[MFS4_BLOCK_SIZE],
     uint64_t volume_generation, uint32_t total_inodes, uint32_t *head_out)
