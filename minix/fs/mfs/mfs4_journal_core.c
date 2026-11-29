@@ -421,7 +421,7 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 
 precommit_fail:
 	mfs4_journal_tx_abort(tx);
-	return err < 0 ? -err : EIO;
+	return err < 0 ? err : EIO;
 
 uncertain_fail:
 	(void)commit_attempted;
@@ -429,7 +429,7 @@ uncertain_fail:
 		io->fail_closed(io->cookie);
 	tx->active = 0;
 	tx->io = NULL;
-	return err < 0 ? -err : EIO;
+	return err < 0 ? err : EIO;
 }
 
 int
