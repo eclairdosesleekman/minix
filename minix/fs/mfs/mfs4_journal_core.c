@@ -449,7 +449,7 @@ mfs4_journal_replay(const struct mfs4_journal_io *io)
 
 	if ((r = io->read_block(io->cookie, MFS4_JOURNAL_HEADER_BLOCK,
 	    header)) != 0)
-		return r < 0 ? -r : EIO;
+		return r < 0 ? r : EIO;
 	if ((r = validate_header(io, header, commit, &count)) != 0)
 		return r;
 
@@ -460,7 +460,7 @@ mfs4_journal_replay(const struct mfs4_journal_io *io)
 		expected_crc = mfs4_get_le32(desc + 8);
 		if ((r = io->read_block(io->cookie,
 		    MFS4_JOURNAL_IMAGES_START + i, image)) != 0)
-			return r < 0 ? -r : EIO;
+			return r < 0 ? r : EIO;
 		desc_crc = crc32c_bytes(image, sizeof(image));
 		if (desc_crc != expected_crc)
 			return EIO;
@@ -495,5 +495,5 @@ mfs4_journal_replay(const struct mfs4_journal_io *io)
 replay_fail:
 	if (io->fail_closed != NULL)
 		io->fail_closed(io->cookie);
-	return r < 0 ? -r : EIO;
+	return r < 0 ? r : EIO;
 }
