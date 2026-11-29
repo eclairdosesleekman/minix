@@ -5,6 +5,10 @@
 
 #include <minix/mfs4_disk.h>
 
+#if defined(MFS_SERVER) && (ENODATA > 0 || ENOENT > 0 || EINVAL > 0)
+#error "MFS4 portable core compiled with userland (positive) errno inside the MFS server"
+#endif
+
 struct mfs4_fsck_io {
 	void *cookie;
 	int (*read_block)(void *cookie, uint64_t block, void *data);
