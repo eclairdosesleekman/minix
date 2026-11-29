@@ -8,6 +8,10 @@
 #include <string.h>
 #include "mfs4_journal.h"
 
+#if defined(MFS_SERVER) && (ENODATA > 0 || ENOENT > 0 || EINVAL > 0)
+#error "MFS4 portable core compiled with userland (positive) errno inside the MFS server"
+#endif
+
 static int
 mfs4_neg_err(int e)
 {
