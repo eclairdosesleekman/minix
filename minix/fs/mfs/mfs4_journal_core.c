@@ -181,11 +181,13 @@ mfs4_journal_pending(const struct mfs4_journal_io *io)
 	uint8_t commit[MFS4_BLOCK_SIZE];
 	int valid, r;
 
+	static int mfs4_neg_err(int e) { return e > 0 ? -e : e; }
+
 	if (!io_valid(io))
-		return -EINVAL;
+		return mfs4_neg_err(EINVAL);
 	r = read_commit(io, commit, &valid);
 	if (r != 0)
-		return -r;
+		return r;
 	return valid;
 }
 
@@ -197,10 +199,12 @@ mfs4_journal_validate(const struct mfs4_journal_io *io)
 	uint32_t count, i, crc_state, expected_crc;
 	int valid, r;
 
+	static int mfs4_neg_err(int e) { return e > 0 ? -e : e; }
+
 	if (!io_read_valid(io))
-		return -EINVAL;
+		return mfs4_neg_err(EINVAL);
 	if ((r = read_commit(io, commit, &valid)) != 0)
-		return -r;
+		return r;
 	if (!valid)
 		return 0;
 	if ((r = io->read_block(io->cookie, MFS4_JOURNAL_HEADER_BLOCK,
