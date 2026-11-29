@@ -8,6 +8,12 @@
 #include <string.h>
 #include "mfs4_journal.h"
 
+static int
+mfs4_neg_err(int e)
+{
+	return e > 0 ? -e : e;
+}
+
 static uint32_t
 crc32c_update(uint32_t crc, const uint8_t *data, size_t length)
 {
