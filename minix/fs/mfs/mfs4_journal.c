@@ -198,7 +198,7 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	mfs4_journal_bind(sp);
 	pending = mfs4_journal_pending(&journal_io);
 	if (pending < 0)
-		return -pending;
+		return pending;
 
 	if (readonly) {
 		/* A read-only server has no committed-image shadow overlay. */
