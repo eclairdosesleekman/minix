@@ -11,6 +11,24 @@
 #define MFS4_JOURNAL_COMMIT_MAGIC  "MFS4JCMT"
 #define MFS4_JOURNAL_COMMIT_MARKER 0x4d465334U
 
+enum mfs4_journal_runtime_state {
+	MFS4_JSTATE_UNKNOWN,
+	MFS4_JSTATE_EMPTY,
+	MFS4_JSTATE_COMMITTED,
+	MFS4_JSTATE_FAILED_RO
+};
+
+/*
+ * Diagnostic counters for verifying that the volatile state cache removes
+ * Commit Record reads from ordinary transaction begin. Reads performed by
+ * mount scan, explicit pending checks and replay are counted as well.
+ */
+struct mfs4_journal_counters {
+	uint64_t tx_begin_count;
+	uint64_t tx_begin_cached_count;
+	uint64_t commit_record_read_count;
+};
+
 /* MFS4 4.1 Phase 2 write transaction limits (software-only; disk format v1). */
 #define MFS4_WRITE_TX_CHUNK_MAX_BYTES (256U * 1024U)
 #define MFS4_TX_SOFT_IMAGE_LIMIT       48U
@@ -104,6 +122,7 @@ struct mfs4_journal_image {
  */
 struct mfs4_journal_tx {
 	const struct mfs4_journal_io *io;
+	enum mfs4_journal_runtime_state *runtime_state;
 	uint64_t sequence;
 	uint32_t count;
 	int active;
@@ -112,6 +131,17 @@ struct mfs4_journal_tx {
 
 int mfs4_journal_tx_begin(struct mfs4_journal_tx *tx,
     const struct mfs4_journal_io *io, uint64_t sequence);
+/* Begin without a Commit Record read; caller must hold a mount-validated EMPTY state. */
+int mfs4_journal_tx_begin_cached(struct mfs4_journal_tx *tx,
+    const struct mfs4_journal_io *io, uint64_t sequence,
+    enum mfs4_journal_runtime_state *runtime_state);
+/* Mount always starts at UNKNOWN and scans/validates the on-disk journal. */
+int mfs4_journal_mount_scan(const struct mfs4_journal_io *io,
+    enum mfs4_journal_runtime_state *runtime_state);
+int mfs4_journal_mount_replay(const struct mfs4_journal_io *io,
+    enum mfs4_journal_runtime_state *runtime_state);
+void mfs4_journal_get_counters(struct mfs4_journal_counters *out);
+void mfs4_journal_reset_counters(void);
 int mfs4_journal_tx_get_meta(struct mfs4_journal_tx *tx,
     uint64_t home_block, uint32_t metadata_type, uint8_t **image_out);
 int mfs4_journal_tx_find_meta(struct mfs4_journal_tx *tx,
