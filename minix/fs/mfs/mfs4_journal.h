@@ -56,7 +56,10 @@ struct mfs4_journal_io {
 	struct mfs4_journal_geometry geometry;
 	int (*read_block)(void *cookie, uint64_t block, void *data);
 	int (*write_block)(void *cookie, uint64_t block, const void *data);
-	/* Must flush LMFS buffers and the device's volatile write cache. */
+	/*
+	 * Drain all ordered data and journal writes for this device, then flush
+	 * its volatile write cache. This is the combined pre-commit B1 barrier.
+	 */
 	int (*flush)(void *cookie);
 	void (*fail_closed)(void *cookie);
 };
