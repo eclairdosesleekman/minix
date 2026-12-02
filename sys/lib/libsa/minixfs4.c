@@ -321,12 +321,17 @@ read_inode(uint32_t ino, struct open_file *f)
 
 	if (ino == 0 || ino > fp->sb.total_inodes)
 		return EIO;
-	block = fp->sb.inode_table_start + ((uint64_t)ino - 1) /
+	/*
+	 * In MFS4 the inode number is the on-disk slot number; slot zero
+	 * is reserved.  Keep this identical to mfs4_inode_location() in
+	 * the kernel filesystem server.
+	 */
+	block = fp->sb.inode_table_start + (uint64_t)ino /
 	    INODES_PER_BLOCK;
 	r = read_disk_block(f, block, fp->buf);
 	if (r != 0)
 		return r;
-	raw = fp->buf + (((ino - 1) % INODES_PER_BLOCK) * INODE_SIZE);
+	raw = fp->buf + ((ino % INODES_PER_BLOCK) * INODE_SIZE);
 	memset(&fp->inode, 0, sizeof(fp->inode));
 	fp->inode.mode = getle16(raw + I_MODE);
 	fp->inode.uid = getle32(raw + I_UID);
