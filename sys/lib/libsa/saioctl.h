@@ -48,3 +48,4 @@
 #define	SAIOGBADINFO	(('d'<<8)|14)	/* get bad-sector table */
 
 #define SAIOSECSIZE	(('d'<<8)|15)	/* get sector size */
+#define SAIOPARTSIZE	(('d'<<8)|16)	/* get partition size in bytes */

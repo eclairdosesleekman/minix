@@ -91,6 +91,9 @@ SRCS+=	ustarfs.c
 SRCS+=	dosfs.c
 SRCS+=	ext2fs.c
 SRCS+=	minixfs3.c
+.if ${MACHINE_ARCH} == "x86_64"
+SRCS+=	minixfs4.c
+.endif
 SRCS+=	fnmatch.c
 # for historic compatibility ufs == ffsv1
 SRCS+=	ufs.c
