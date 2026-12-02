@@ -223,20 +223,32 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	if ((r = mfs4_journal_mount_scan(&journal_io, &journal_state)) != OK) {
 		journal_state = MFS4_JSTATE_FAILED_RO;
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 
 	if (readonly) {
 		/* A read-only server has no committed-image shadow overlay. */
-		if (journal_state != MFS4_JSTATE_EMPTY)
+		if (journal_state != MFS4_JSTATE_EMPTY) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return EROFS;
+		}
 		if ((r = mfs4_journal_validate_state(sp, &state_flags,
 		    &orphan_head)) != OK) {
 			journal_state = MFS4_JSTATE_FAILED_RO;
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return r;
 		}
-		if (!(state_flags & MFS4_STATE_CLEAN) || orphan_head != 0)
+		if (!(state_flags & MFS4_STATE_CLEAN) || orphan_head != 0) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return EROFS;
+		}
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return OK;
 	}
 
@@ -245,13 +257,18 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	 * Unknown bits permit a read-only mount, but must be rejected before
 	 * any RW-side flush, journal replay, or other on-disk mutation.
 	 */
-	if (sp->s_mfs4_volume_flags != 0)
+	if (sp->s_mfs4_volume_flags != 0) {
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return EOPNOTSUPP;
+	}
 
 	/* Fail closed when the device cannot promise durable journal barriers. */
 	if ((r = mfs4_jio_flush(sp)) != OK) {
 		journal_state = MFS4_JSTATE_FAILED_RO;
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 
@@ -259,12 +276,16 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	if (journal_state == MFS4_JSTATE_COMMITTED &&
 	    (r = mfs4_journal_mount_replay(&journal_io, &journal_state)) != OK) {
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 	if ((r = mfs4_journal_validate_state(sp, &state_flags,
 	    &orphan_head)) != OK) {
 		journal_state = MFS4_JSTATE_FAILED_RO;
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 
@@ -280,13 +301,22 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	 * inode's final cleanup transaction commits.
 	 */
 	if (orphan_head != 0) {
-		if ((r = mfs4_orphan_recover()) != OK)
+		if ((r = mfs4_orphan_recover()) != OK) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return r;
+		}
 		if ((r = mfs4_journal_validate_state(sp, &state_flags,
-		    &orphan_head)) != OK)
+		    &orphan_head)) != OK) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return r;
-		if (orphan_head != 0)
+		}
+		if (orphan_head != 0) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return EIO;
+		}
 	}
 
 	/* A writable mount is not complete until CLEAN=0 is durable. */
@@ -532,16 +562,17 @@ mfs4_journal_perf_report(void)
 	mfs4_journal_get_counters(&counters);
 	printf("MFS4_PERF,version=1,hz=%lu,tx_begin=%lu,tx_begin_cached=%lu,"
 	    "commit_record_reads=%lu,tx_commit=%lu,tx_commit_ok=%lu,"
-	    "tx_abort=%lu,journal_bytes=%lu,lmfs_flush_ticks=%lu,"
-	    "device_flush_ticks=%lu,recovery_ticks=%lu,write_chunks=%lu,"
-	    "write_chunk_bytes=%lu,barrier_B1=%lu,barrier_B2=%lu,"
-	    "barrier_B3=%lu,barrier_B4=%lu\n",
+	    "tx_commit_barrier_ok=%lu,tx_abort=%lu,journal_bytes=%lu,"
+	    "lmfs_flush_ticks=%lu,device_flush_ticks=%lu,recovery_ticks=%lu,"
+	    "write_chunks=%lu,write_chunk_bytes=%lu,write_chunk_barriers=%lu,"
+	    "barrier_B1=%lu,barrier_B2=%lu,barrier_B3=%lu,barrier_B4=%lu\n",
 	    (unsigned long)sys_hz(),
 	    (unsigned long)counters.tx_begin_count,
 	    (unsigned long)counters.tx_begin_cached_count,
 	    (unsigned long)counters.commit_record_read_count,
 	    (unsigned long)counters.tx_commit_count,
 	    (unsigned long)counters.tx_commit_success_count,
+	    (unsigned long)counters.tx_commit_barrier_success_count,
 	    (unsigned long)counters.tx_abort_count,
 	    (unsigned long)counters.journal_bytes_written,
 	    (unsigned long)counters.lmfs_flush_ticks,
@@ -549,6 +580,7 @@ mfs4_journal_perf_report(void)
 	    (unsigned long)counters.recovery_ticks,
 	    (unsigned long)counters.write_chunk_count,
 	    (unsigned long)counters.write_chunk_bytes,
+	    (unsigned long)counters.write_chunk_barrier_count,
 	    (unsigned long)counters.barrier_flush_count[0],
 	    (unsigned long)counters.barrier_flush_count[1],
 	    (unsigned long)counters.barrier_flush_count[2],
