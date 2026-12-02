@@ -86,6 +86,10 @@ def main():
                         help="Phase 0 MFS3 benchmark CSV for regression comparison")
     parser.add_argument("--perf-log", type=Path,
                         help="MFS4 server console log containing MFS4_PERF records")
+    parser.add_argument("--baseline-barrier-log", type=Path,
+                        help="isolated 1 MiB write log from a diagnostic MFS4 4.0 baseline")
+    parser.add_argument("--candidate-barrier-log", type=Path,
+                        help="isolated 1 MiB write log from the MFS4 4.1 candidate")
     parser.add_argument("--summary-csv", type=Path)
     args = parser.parse_args()
 
@@ -174,6 +178,36 @@ def main():
             failed = failed or not ok
     else:
         print("installer_elapsed: NOT EVALUATED (supply --installer-csv)")
+        incomplete = True
+
+    if args.baseline_barrier_log and args.candidate_barrier_log:
+        base_perf = load_perf_log(args.baseline_barrier_log)
+        cand_perf = load_perf_log(args.candidate_barrier_log)
+        if not base_perf or not cand_perf:
+            print("1m_write_barriers: INCOMPLETE (missing baseline or candidate counter log)")
+            incomplete = True
+        else:
+            try:
+                base_barriers = int(base_perf["write_chunk_barriers"])
+                cand_barriers = int(cand_perf["write_chunk_barriers"])
+                cand_chunks = int(cand_perf["write_chunks"])
+                cand_bytes = int(cand_perf["write_chunk_bytes"])
+            except (KeyError, ValueError):
+                print("1m_write_barriers: INCOMPLETE (missing write counters)")
+                incomplete = True
+            else:
+                ratio = cand_barriers / base_barriers if base_barriers else float("inf")
+                ok = evaluate_ratio(
+                    "1m_write_barriers", ratio, 0.10, "<=",
+                    f"baseline barriers={base_barriers}; candidate barriers={cand_barriers}; "
+                    f"candidate committed chunks={cand_chunks}, bytes={cand_bytes}",
+                    results)
+                if cand_chunks != 4 or cand_bytes != 1024 * 1024 or cand_barriers != 16:
+                    print("1m_write_shape: FAIL (expected four 256 KiB chunks and 16 barriers)")
+                    failed = True
+                failed = failed or not ok
+    else:
+        print("1m_write_barriers: NOT EVALUATED (supply --baseline-barrier-log and --candidate-barrier-log)")
         incomplete = True
 
     if args.perf_log:
