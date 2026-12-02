@@ -48,8 +48,8 @@ def main():
             "MFS4 must drain LMFS before issuing DIOCFLUSH")
     require("DIOCFLUSH" in flush and "return r;" in flush,
             "LMFS flush errors must be propagated")
-    require("return bdev_ioctl" in flush,
-            "device flush result must be returned to the journal core")
+    require("r = bdev_ioctl" in flush and "return r;" in flush,
+            "device flush result must be measured and returned to the journal core")
 
     virtio = read("minix/drivers/storage/virtio_blk/virtio_blk.c")
     vflush = function_body(virtio, "virtio_blk_flush")
