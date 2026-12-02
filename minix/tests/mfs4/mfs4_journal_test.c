@@ -490,6 +490,111 @@ test_journal_mount_recovery_state_transitions(void)
 	assert(state == MFS4_JSTATE_EMPTY);
 }
 
+
+static void
+test_phase4_crash_at_each_barrier(void)
+{
+	int barrier;
+
+	for (barrier = 1; barrier <= 4; barrier++) {
+		struct memory_disk disk;
+		struct mfs4_journal_io io;
+		struct mfs4_journal_tx tx;
+		enum mfs4_journal_runtime_state state;
+		uint8_t *image;
+		const char payload[] = "phase4-crash-recovery";
+
+		memset(&disk, 0, sizeof(disk));
+		disk.fail_write_block = UINT64_MAX;
+		io = make_io(&disk);
+		state = MFS4_JSTATE_UNKNOWN;
+		assert(mfs4_journal_mount_scan(&io, &state) == 0);
+		assert(state == MFS4_JSTATE_EMPTY);
+		assert(mfs4_journal_tx_begin_cached(&tx, &io,
+		    100 + (uint64_t)barrier, &state) == 0);
+		assert(mfs4_journal_tx_get_meta(&tx, 81,
+		    MFS4_JMETA_DIRECTORY, &image) == 0);
+		memcpy(image, payload, sizeof(payload));
+
+		/* B2 may report an error even when its commit record persisted. */
+		disk.fail_flush_at = barrier;
+		disk.fail_flush_persists = barrier == 2;
+		assert(mfs4_journal_tx_commit(&tx) == EIO);
+		if (barrier == 1)
+			assert(state == MFS4_JSTATE_EMPTY);
+		else
+			assert(state == MFS4_JSTATE_FAILED_RO);
+
+		/* A reboot loses volatile writes and forces a fresh mount scan. */
+		simulate_crash(&disk);
+		state = MFS4_JSTATE_UNKNOWN;
+		assert(mfs4_journal_mount_scan(&io, &state) == 0);
+		if (barrier == 1) {
+			assert(state == MFS4_JSTATE_EMPTY);
+			assert(memcmp(disk.working[81], payload,
+			    sizeof(payload)) != 0);
+		} else {
+			assert(state == MFS4_JSTATE_COMMITTED);
+			assert(mfs4_journal_mount_replay(&io, &state) == 0);
+			assert(state == MFS4_JSTATE_EMPTY);
+			assert(memcmp(disk.working[81], payload,
+			    sizeof(payload)) == 0);
+		}
+		assert(mfs4_journal_pending(&io) == 0);
+	}
+}
+
+static void
+test_phase4_crash_at_barrier_writes(void)
+{
+	int boundary;
+
+	for (boundary = 1; boundary <= 4; boundary++) {
+		struct memory_disk disk;
+		struct mfs4_journal_io io;
+		struct mfs4_journal_tx tx;
+		enum mfs4_journal_runtime_state state;
+		uint8_t *image;
+		const char payload[] = "phase4-write-fault";
+
+		memset(&disk, 0, sizeof(disk));
+		disk.fail_write_block = boundary == 1 ?
+		    MFS4_JOURNAL_HEADER_BLOCK :
+		    boundary == 2 || boundary == 4 ?
+		    MFS4_JOURNAL_COMMIT_BLOCK : 81;
+		disk.fail_write_occurrence = boundary == 4 ? 2 : 1;
+		io = make_io(&disk);
+		state = MFS4_JSTATE_UNKNOWN;
+		assert(mfs4_journal_mount_scan(&io, &state) == 0);
+		assert(state == MFS4_JSTATE_EMPTY);
+		assert(mfs4_journal_tx_begin_cached(&tx, &io,
+		    110 + (uint64_t)boundary, &state) == 0);
+		assert(mfs4_journal_tx_get_meta(&tx, 81,
+		    MFS4_JMETA_DIRECTORY, &image) == 0);
+		memcpy(image, payload, sizeof(payload));
+		assert(mfs4_journal_tx_commit(&tx) == EIO);
+		assert(state == MFS4_JSTATE_FAILED_RO);
+
+		simulate_crash(&disk);
+		state = MFS4_JSTATE_UNKNOWN;
+		assert(mfs4_journal_mount_scan(&io, &state) == 0);
+		if (boundary <= 2) {
+			/* Header or Commit Record write never reached a commit point. */
+			assert(state == MFS4_JSTATE_EMPTY);
+			assert(memcmp(disk.working[81], payload,
+			    sizeof(payload)) != 0);
+		} else {
+			/* A B3 home-write or B4 clear-write error must redo on mount. */
+			assert(state == MFS4_JSTATE_COMMITTED);
+			assert(mfs4_journal_mount_replay(&io, &state) == 0);
+			assert(state == MFS4_JSTATE_EMPTY);
+			assert(memcmp(disk.working[81], payload,
+			    sizeof(payload)) == 0);
+		}
+		assert(mfs4_journal_pending(&io) == 0);
+	}
+}
+
 static void
 test_write_chunk_and_image_soft_budget(void)
 {
@@ -568,6 +673,8 @@ main(void)
 	test_journal_runtime_state_cache();
 	test_journal_mount_scan_error_fails_closed();
 	test_journal_mount_recovery_state_transitions();
+	test_phase4_crash_at_each_barrier();
+	test_phase4_crash_at_barrier_writes();
 	test_write_chunk_and_image_soft_budget();
 	test_dedup_limit_and_ranges();
 	puts("mfs4_journal_test: all tests passed");
