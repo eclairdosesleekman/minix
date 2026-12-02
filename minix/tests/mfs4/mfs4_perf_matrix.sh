@@ -23,8 +23,6 @@ case "$#" in 0|1) echo "at least one mountpoint/label pair is required" >&2; exi
 
 bench=${MFS4_BENCH_BIN:-./mfs4_fs_bench}
 warm_runs=${MFS4_WARM_RUNS:-5}
-workload=${MFS4_BENCH_WORKLOAD:-all}
-case "$workload" in all|1m_write) ;; *) echo "MFS4_BENCH_WORKLOAD must be all or 1m_write" >&2; exit 2 ;; esac
 case "$warm_runs" in ''|*[!0-9]*|0) echo "MFS4_WARM_RUNS must be positive" >&2; exit 2 ;; esac
 [ -x "$bench" ] || { echo "benchmark executable not found: $bench" >&2; exit 1; }
 
@@ -44,12 +42,12 @@ while [ "$#" -gt 0 ]; do
 '*) echo "invalid filesystem label: $label" >&2; exit 2 ;; esac
 
 	run=1
-	"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" initial "$run" "$workload" > "$tmp"
+	"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" initial "$run" all > "$tmp"
 	sed -n '2,$p' "$tmp" >> "$output"
 
 	run=2
 	while [ "$run" -le "$((warm_runs + 1))" ]; do
-		"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" warm "$run" "$workload" > "$tmp"
+		"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" warm "$run" all > "$tmp"
 		sed -n '2,$p' "$tmp" >> "$output"
 		run=$((run + 1))
 	done
