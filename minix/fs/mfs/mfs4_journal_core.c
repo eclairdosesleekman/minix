@@ -211,7 +211,7 @@ mfs4_journal_pending(const struct mfs4_journal_io *io)
 		return mfs4_neg_err(EINVAL);
 	r = read_commit(io, commit, &valid);
 	if (r != 0)
-		return r;
+		return -(r < 0 ? -r : EIO);
 	return valid;
 }
 
@@ -226,7 +226,7 @@ mfs4_journal_validate(const struct mfs4_journal_io *io)
 	if (!io_read_valid(io))
 		return mfs4_neg_err(EINVAL);
 	if ((r = read_commit(io, commit, &valid)) != 0)
-		return r;
+		return -(r < 0 ? -r : EIO);
 	if (!valid)
 		return 0;
 	if ((r = io->read_block(io->cookie, MFS4_JOURNAL_HEADER_BLOCK,
@@ -279,7 +279,7 @@ mfs4_journal_tx_begin(struct mfs4_journal_tx *tx,
 		return EINVAL;
 	pending = mfs4_journal_pending(io);
 	if (pending < 0)
-		return pending;
+		return -pending;
 	if (pending)
 		return EBUSY;
 	return mfs4_journal_tx_begin_init(tx, io, sequence, NULL);
