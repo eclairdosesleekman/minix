@@ -132,12 +132,16 @@ def main():
                              len(base_rows), base_med, base_mad,
                              len(cand_rows), cand_med, cand_mad, ratio))
 
-    # MFS3 must be compared with the Phase 0 MFS3 reference, not with MFS4.
+    # The design requires no significant MFS3 regression but defines no
+    # numeric tolerance. Report medians/MAD for human release review rather
+    # than inventing a threshold and returning an automatic PASS.
     if args.mfs3_reference:
         ref_groups = load_bench(args.mfs3_reference)
         for workload, field in (("sequential_write_1m", "mib_per_sec"),
                                 ("create_unlink", "elapsed_us"),
-                                ("rename", "elapsed_us")):
+                                ("rename", "elapsed_us"),
+                                ("small_write_4k", "mib_per_sec"),
+                                ("write_fsync_4k", "mib_per_sec")):
             ref_rows = latest_group(ref_groups, "MFS3", workload)
             now_rows = latest_group(groups, "MFS3", workload)
             if len(ref_rows) < 5 or len(now_rows) < 5:
@@ -147,14 +151,15 @@ def main():
             ref_med, ref_mad = median_mad(ref_rows, field)
             now_med, now_mad = median_mad(now_rows, field)
             ratio = now_med / ref_med if ref_med else float("inf")
-            relation = ">=" if field == "mib_per_sec" else "<="
-            threshold = 0.95 if field == "mib_per_sec" else 1.05
-            ok = evaluate_ratio("MFS3_" + workload, ratio, threshold,
-                                relation,
-                                f"reference median={ref_med:.3f}, MAD={ref_mad:.3f}; "
-                                f"current median={now_med:.3f}, MAD={now_mad:.3f}",
-                                results)
-            failed = failed or not ok
+            detail = (f"reference median={ref_med:.3f}, MAD={ref_mad:.3f}; "
+                      f"current median={now_med:.3f}, MAD={now_mad:.3f}; "
+                      f"ratio={ratio:.3f}")
+            print(f"MFS3_{workload}: REVIEW ({detail})")
+            summary_rows.append(("MFS3_PHASE0", "MFS3_CURRENT", workload,
+                                 len(ref_rows), ref_med, ref_mad,
+                                 len(now_rows), now_med, now_mad, ratio))
+        print("MFS3 functional/performance regression: MANUAL REVIEW REQUIRED")
+        incomplete = True
     else:
         print("MFS3 regression: NOT EVALUATED (supply --mfs3-reference)")
         incomplete = True
