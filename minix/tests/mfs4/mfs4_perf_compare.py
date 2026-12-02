@@ -219,7 +219,7 @@ def main():
             barrier_keys = ("barrier_B1", "barrier_B2", "barrier_B3", "barrier_B4")
             try:
                 barrier_values = [int(perf[key]) for key in barrier_keys]
-                tx_ok = int(perf["tx_commit_ok"])
+                tx_ok = int(perf["tx_commit_barrier_ok"])
             except (KeyError, ValueError):
                 print("journal_barriers: INCOMPLETE (incomplete MFS4_PERF record)")
                 incomplete = True
@@ -227,7 +227,7 @@ def main():
                 passed = (len(set(barrier_values)) == 1 and
                           barrier_values[0] == tx_ok)
                 status = "PASS" if passed else "FAIL"
-                detail = f"B1..B4={barrier_values}, successful commits={tx_ok}"
+                detail = f"B1..B4={barrier_values}, non-empty durable commits={tx_ok}"
                 print(f"journal_barriers: {status} ({detail})")
                 results.append(("journal_barriers", barrier_values[0], tx_ok,
                                 status, detail))
