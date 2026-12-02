@@ -9,6 +9,7 @@
 #include "mfs4_journal.h"
 
 static struct mfs4_journal_counters journal_counters;
+static uint64_t journal_last_commit_flush_count;
 
 void
 mfs4_journal_get_counters(struct mfs4_journal_counters *out)
@@ -21,6 +22,48 @@ void
 mfs4_journal_reset_counters(void)
 {
 	memset(&journal_counters, 0, sizeof(journal_counters));
+	journal_last_commit_flush_count = 0;
+}
+
+void
+mfs4_journal_note_lmfs_flush_ticks(uint64_t ticks)
+{
+	journal_counters.lmfs_flush_ticks += ticks;
+}
+
+void
+mfs4_journal_note_device_flush_ticks(uint64_t ticks)
+{
+	journal_counters.device_flush_ticks += ticks;
+}
+
+void
+mfs4_journal_note_write_chunk(size_t bytes)
+{
+	unsigned int bucket;
+
+	if (bytes <= 32U * 1024U)
+		bucket = 0;
+	else if (bytes <= 64U * 1024U)
+		bucket = 1;
+	else if (bytes <= 128U * 1024U)
+		bucket = 2;
+	else if (bytes <= MFS4_WRITE_TX_CHUNK_MAX_BYTES)
+		bucket = 3;
+	else
+		bucket = 4;
+	journal_counters.write_chunk_count++;
+	journal_counters.write_chunk_bytes += bytes;
+	journal_counters.write_chunk_histogram[bucket]++;
+	journal_counters.write_chunk_barrier_count +=
+	    journal_last_commit_flush_count;
+	journal_last_commit_flush_count = 0;
+}
+
+void
+mfs4_journal_note_recovery_ticks(uint64_t ticks)
+{
+	journal_counters.recovery_ticks += ticks;
 }
 
 #if defined(MFS_SERVER) && (ENODATA > 0 || ENOENT > 0 || EINVAL > 0)
@@ -81,6 +124,19 @@ io_valid(const struct mfs4_journal_io *io)
 {
 	return io_read_valid(io) && io->write_block != NULL &&
 	    io->flush != NULL;
+}
+
+/* Count successfully queued journal-block bytes, excluding home metadata. */
+static int
+journal_write_block(const struct mfs4_journal_io *io, uint64_t block,
+    const void *data)
+{
+	int r;
+
+	r = io->write_block(io->cookie, block, data);
+	if (r == 0)
+		journal_counters.journal_bytes_written += MFS4_BLOCK_SIZE;
+	return r;
 }
 
 static int
@@ -402,20 +458,28 @@ mfs4_journal_tx_get_meta(struct mfs4_journal_tx *tx,
 	return 0;
 }
 
-void
-mfs4_journal_tx_abort(struct mfs4_journal_tx *tx)
+static void
+mfs4_journal_tx_finish(struct mfs4_journal_tx *tx)
 {
-	if (tx == NULL)
-		return;
-	/* Never turn a transaction back to EMPTY after its commit point. */
-	if (tx->runtime_state != NULL &&
-	    *tx->runtime_state == MFS4_JSTATE_COMMITTED)
-		*tx->runtime_state = MFS4_JSTATE_FAILED_RO;
 	tx->active = 0;
 	tx->count = 0;
 	tx->io = NULL;
 	tx->runtime_state = NULL;
 	tx->sequence = 0;
+}
+
+void
+mfs4_journal_tx_abort(struct mfs4_journal_tx *tx)
+{
+	if (tx == NULL)
+		return;
+	if (tx->active)
+		journal_counters.tx_abort_count++;
+	/* Never turn a transaction back to EMPTY after its commit point. */
+	if (tx->runtime_state != NULL &&
+	    *tx->runtime_state == MFS4_JSTATE_COMMITTED)
+		*tx->runtime_state = MFS4_JSTATE_FAILED_RO;
+	mfs4_journal_tx_finish(tx);
 }
 
 int
@@ -431,8 +495,12 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 		return EINVAL;
 	io = tx->io;
 	runtime_state = tx->runtime_state;
+	journal_counters.tx_commit_count++;
+	journal_counters.image_count_histogram[tx->count]++;
+	journal_last_commit_flush_count = 0;
 	if (tx->count == 0) {
-		mfs4_journal_tx_abort(tx);
+		journal_counters.tx_commit_success_count++;
+		mfs4_journal_tx_finish(tx);
 		return 0;
 	}
 
@@ -470,15 +538,17 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	mfs4_put_le32(block + MFS4_JH_CRC,
 	    crc32c_block_with_zeroed_field(block, MFS4_JH_CRC));
 
-	if ((err = io->write_block(io->cookie, MFS4_JOURNAL_HEADER_BLOCK,
+	if ((err = journal_write_block(io, MFS4_JOURNAL_HEADER_BLOCK,
 	    block)) != 0)
 		goto precommit_fail;
 	for (i = 0; i < tx->count; i++) {
-		if ((err = io->write_block(io->cookie,
+		if ((err = journal_write_block(io,
 		    MFS4_JOURNAL_IMAGES_START + i,
 		    tx->images[i].data)) != 0)
 			goto precommit_fail;
 	}
+	journal_counters.barrier_flush_count[0]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto precommit_fail;
 
@@ -501,9 +571,11 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	    crc32c_block_with_zeroed_field(block, MFS4_JC_CRC));
 
 	commit_attempted = 1;
-	if ((err = io->write_block(io->cookie,
+	if ((err = journal_write_block(io,
 	    MFS4_JOURNAL_COMMIT_BLOCK, block)) != 0)
 		goto uncertain_fail;
+	journal_counters.barrier_flush_count[1]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
@@ -517,34 +589,41 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 		    tx->images[i].home_block, tx->images[i].data)) != 0)
 			goto uncertain_fail;
 	}
+	journal_counters.barrier_flush_count[2]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
 	memset(block, 0, sizeof(block));
-	if ((err = io->write_block(io->cookie,
+	if ((err = journal_write_block(io,
 	    MFS4_JOURNAL_COMMIT_BLOCK, block)) != 0)
 		goto uncertain_fail;
+	journal_counters.barrier_flush_count[3]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
 	/* B4 is durable; only now may the cached state become EMPTY. */
 	if (runtime_state != NULL)
 		*runtime_state = MFS4_JSTATE_EMPTY;
-	mfs4_journal_tx_abort(tx);
+	journal_counters.tx_commit_success_count++;
+	journal_counters.tx_commit_barrier_success_count++;
+	mfs4_journal_tx_finish(tx);
 	return 0;
 
 precommit_fail:
-	mfs4_journal_tx_abort(tx);
+	journal_counters.tx_abort_count++;
+	mfs4_journal_tx_finish(tx);
 	return err < 0 ? err : EIO;
 
 uncertain_fail:
 	(void)commit_attempted;
+	journal_counters.tx_abort_count++;
 	if (runtime_state != NULL)
 		*runtime_state = MFS4_JSTATE_FAILED_RO;
 	if (io->fail_closed != NULL)
 		io->fail_closed(io->cookie);
-	tx->active = 0;
-	tx->io = NULL;
+	mfs4_journal_tx_finish(tx);
 	return err < 0 ? err : EIO;
 }
 
@@ -601,7 +680,7 @@ mfs4_journal_replay(const struct mfs4_journal_io *io)
 		goto replay_fail;
 
 	memset(zero, 0, sizeof(zero));
-	if ((r = io->write_block(io->cookie,
+	if ((r = journal_write_block(io,
 	    MFS4_JOURNAL_COMMIT_BLOCK, zero)) != 0)
 		goto replay_fail;
 	if ((r = io->flush(io->cookie)) != 0)

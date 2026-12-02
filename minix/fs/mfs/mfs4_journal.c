@@ -8,10 +8,12 @@
  * cleanup before exposing the volume to VFS.
  */
 #include "fs.h"
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioc_disk.h>
 #include <minix/bdev.h>
 #include <minix/libminixfs.h>
+#include <minix/sysutil.h>
 
 #include "buf.h"
 #include "inode.h"
@@ -73,6 +75,7 @@ static int
 mfs4_jio_flush(void *cookie)
 {
 	struct super_block *sp = cookie;
+	clock_t start_tick, end_tick;
 	int r;
 
 	if (sp->s_dev == NO_DEV)
@@ -82,12 +85,21 @@ mfs4_jio_flush(void *cookie)
 	 * File data and journal blocks are both buffered by LMFS for s_dev.
 	 * Drain the entire device queue before asking the driver to flush its
 	 * volatile cache; both parts of the combined B1 barrier are mandatory.
+	 * Keep the two latency components separate for Phase 5 diagnostics.
 	 */
-	if ((r = lmfs_flushdev_err(sp->s_dev)) != OK)
+	start_tick = getticks();
+	r = lmfs_flushdev_err(sp->s_dev);
+	end_tick = getticks();
+	mfs4_journal_note_lmfs_flush_ticks((uint64_t)(end_tick - start_tick));
+	if (r != OK)
 		return r;
 
 	/* Then flush the storage driver's volatile write cache. */
-	return bdev_ioctl(sp->s_dev, DIOCFLUSH, NULL, NONE);
+	start_tick = getticks();
+	r = bdev_ioctl(sp->s_dev, DIOCFLUSH, NULL, NONE);
+	end_tick = getticks();
+	mfs4_journal_note_device_flush_ticks((uint64_t)(end_tick - start_tick));
+	return r;
 }
 
 static void
@@ -122,6 +134,8 @@ mfs4_journal_bind(struct super_block *sp)
 	journal_io.write_block = mfs4_jio_write;
 	journal_io.flush = mfs4_jio_flush;
 	journal_io.fail_closed = mfs4_jio_fail_closed;
+	/* Each mount starts a fresh, volatile performance sample as well. */
+	mfs4_journal_reset_counters();
 	/* Volatile state is never trusted across mount or server restart. */
 	journal_state = MFS4_JSTATE_UNKNOWN;
 	journal_bound = 1;
@@ -197,6 +211,7 @@ int
 mfs4_journal_mount(struct super_block *sp, int readonly)
 {
 	int r;
+	clock_t recovery_start;
 	uint32_t state_flags, orphan_head;
 
 	if (sp == NULL || sp->s_version != V4)
@@ -204,24 +219,37 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 
 	journal_open_readonly = readonly != 0;
 	mfs4_journal_bind(sp);
+	recovery_start = getticks();
 	/* Mount is the only path that changes UNKNOWN into EMPTY/COMMITTED. */
 	if ((r = mfs4_journal_mount_scan(&journal_io, &journal_state)) != OK) {
 		journal_state = MFS4_JSTATE_FAILED_RO;
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 
 	if (readonly) {
 		/* A read-only server has no committed-image shadow overlay. */
-		if (journal_state != MFS4_JSTATE_EMPTY)
+		if (journal_state != MFS4_JSTATE_EMPTY) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return EROFS;
+		}
 		if ((r = mfs4_journal_validate_state(sp, &state_flags,
 		    &orphan_head)) != OK) {
 			journal_state = MFS4_JSTATE_FAILED_RO;
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return r;
 		}
-		if (!(state_flags & MFS4_STATE_CLEAN) || orphan_head != 0)
+		if (!(state_flags & MFS4_STATE_CLEAN) || orphan_head != 0) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return EROFS;
+		}
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return OK;
 	}
 
@@ -230,13 +258,18 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	 * Unknown bits permit a read-only mount, but must be rejected before
 	 * any RW-side flush, journal replay, or other on-disk mutation.
 	 */
-	if (sp->s_mfs4_volume_flags != 0)
+	if (sp->s_mfs4_volume_flags != 0) {
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return EOPNOTSUPP;
+	}
 
 	/* Fail closed when the device cannot promise durable journal barriers. */
 	if ((r = mfs4_jio_flush(sp)) != OK) {
 		journal_state = MFS4_JSTATE_FAILED_RO;
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 
@@ -244,12 +277,16 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	if (journal_state == MFS4_JSTATE_COMMITTED &&
 	    (r = mfs4_journal_mount_replay(&journal_io, &journal_state)) != OK) {
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 	if ((r = mfs4_journal_validate_state(sp, &state_flags,
 	    &orphan_head)) != OK) {
 		journal_state = MFS4_JSTATE_FAILED_RO;
 		superblock.s_rd_only = 1;
+		mfs4_journal_note_recovery_ticks(
+		    (uint64_t)(getticks() - recovery_start));
 		return r;
 	}
 
@@ -265,17 +302,29 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 	 * inode's final cleanup transaction commits.
 	 */
 	if (orphan_head != 0) {
-		if ((r = mfs4_orphan_recover()) != OK)
+		if ((r = mfs4_orphan_recover()) != OK) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return r;
+		}
 		if ((r = mfs4_journal_validate_state(sp, &state_flags,
-		    &orphan_head)) != OK)
+		    &orphan_head)) != OK) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return r;
-		if (orphan_head != 0)
+		}
+		if (orphan_head != 0) {
+			mfs4_journal_note_recovery_ticks(
+			    (uint64_t)(getticks() - recovery_start));
 			return EIO;
+		}
 	}
 
 	/* A writable mount is not complete until CLEAN=0 is durable. */
-	return mfs4_journal_set_clean(0);
+	r = mfs4_journal_set_clean(0);
+	mfs4_journal_note_recovery_ticks(
+	    (uint64_t)(getticks() - recovery_start));
+	return r;
 }
 
 int
@@ -505,6 +554,50 @@ mfs4_journal_sync(void)
 	return mfs4_jio_flush(&superblock);
 }
 
+static void
+mfs4_journal_perf_report(void)
+{
+	struct mfs4_journal_counters counters;
+	unsigned int i;
+
+	mfs4_journal_get_counters(&counters);
+	printf("MFS4_PERF,version=1,hz=%lu,tx_begin=%lu,tx_begin_cached=%lu,"
+	    "commit_record_reads=%lu,tx_commit=%lu,tx_commit_ok=%lu,"
+	    "tx_commit_barrier_ok=%lu,tx_abort=%lu,journal_bytes=%lu,"
+	    "lmfs_flush_ticks=%lu,device_flush_ticks=%lu,recovery_ticks=%lu,"
+	    "write_chunks=%lu,write_chunk_bytes=%lu,write_chunk_barriers=%lu,"
+	    "barrier_B1=%lu,barrier_B2=%lu,barrier_B3=%lu,barrier_B4=%lu\n",
+	    (unsigned long)sys_hz(),
+	    (unsigned long)counters.tx_begin_count,
+	    (unsigned long)counters.tx_begin_cached_count,
+	    (unsigned long)counters.commit_record_read_count,
+	    (unsigned long)counters.tx_commit_count,
+	    (unsigned long)counters.tx_commit_success_count,
+	    (unsigned long)counters.tx_commit_barrier_success_count,
+	    (unsigned long)counters.tx_abort_count,
+	    (unsigned long)counters.journal_bytes_written,
+	    (unsigned long)counters.lmfs_flush_ticks,
+	    (unsigned long)counters.device_flush_ticks,
+	    (unsigned long)counters.recovery_ticks,
+	    (unsigned long)counters.write_chunk_count,
+	    (unsigned long)counters.write_chunk_bytes,
+	    (unsigned long)counters.write_chunk_barrier_count,
+	    (unsigned long)counters.barrier_flush_count[0],
+	    (unsigned long)counters.barrier_flush_count[1],
+	    (unsigned long)counters.barrier_flush_count[2],
+	    (unsigned long)counters.barrier_flush_count[3]);
+	for (i = 0; i <= MFS4_JOURNAL_MAX_IMAGES; i++) {
+		if (counters.image_count_histogram[i] != 0)
+			printf("MFS4_PERF_IMAGE,bucket=%u,count=%lu\n", i,
+			    (unsigned long)counters.image_count_histogram[i]);
+	}
+	for (i = 0; i < MFS4_WRITE_CHUNK_HISTOGRAM_BUCKETS; i++) {
+		if (counters.write_chunk_histogram[i] != 0)
+			printf("MFS4_PERF_CHUNK,bucket=%u,count=%lu\n", i,
+			    (unsigned long)counters.write_chunk_histogram[i]);
+	}
+}
+
 int
 mfs4_journal_unmount(void)
 {
@@ -518,7 +611,10 @@ mfs4_journal_unmount(void)
 		return r;
 	if ((r = mfs4_journal_sync()) != OK)
 		return r;
-	return mfs4_journal_set_clean(1);
+	r = mfs4_journal_set_clean(1);
+	if (r == OK)
+		mfs4_journal_perf_report();
+	return r;
 }
 
 int

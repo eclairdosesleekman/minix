@@ -491,6 +491,50 @@ test_journal_mount_recovery_state_transitions(void)
 }
 
 
+
+static void
+test_phase5_performance_counters(void)
+{
+	struct memory_disk disk;
+	struct mfs4_journal_io io;
+	struct mfs4_journal_tx tx;
+	struct mfs4_journal_counters counters;
+	uint8_t *image;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.fail_write_block = UINT64_MAX;
+	io = make_io(&disk);
+	mfs4_journal_reset_counters();
+
+	assert(mfs4_journal_tx_begin(&tx, &io, 90) == 0);
+	assert(mfs4_journal_tx_get_meta(&tx, 73,
+	    MFS4_JMETA_DIRECTORY, &image) == 0);
+	memcpy(image, "phase5-counter", 14);
+	assert(mfs4_journal_tx_commit(&tx) == 0);
+
+	/* The caller reports the committed chunk immediately after commit. */
+	mfs4_journal_note_write_chunk(256U * 1024U);
+	mfs4_journal_get_counters(&counters);
+
+	assert(counters.tx_begin_count == 1);
+	assert(counters.commit_record_read_count == 1);
+	assert(counters.tx_commit_count == 1);
+	assert(counters.tx_commit_success_count == 1);
+	assert(counters.tx_commit_barrier_success_count == 1);
+	assert(counters.tx_abort_count == 0);
+	assert(counters.image_count_histogram[1] == 1);
+	assert(counters.barrier_flush_count[0] == 1);
+	assert(counters.barrier_flush_count[1] == 1);
+	assert(counters.barrier_flush_count[2] == 1);
+	assert(counters.barrier_flush_count[3] == 1);
+	assert(counters.journal_bytes_written == 4U * MFS4_BLOCK_SIZE);
+	assert(counters.write_chunk_count == 1);
+	assert(counters.write_chunk_bytes == 256U * 1024U);
+	assert(counters.write_chunk_histogram[3] == 1);
+	assert(counters.write_chunk_barrier_count == 4);
+	assert(disk.flush_count == 4);
+}
+
 static void
 test_phase4_crash_at_each_barrier(void)
 {
@@ -678,6 +722,7 @@ main(void)
 	test_journal_mount_recovery_state_transitions();
 	test_phase4_crash_at_each_barrier();
 	test_phase4_crash_at_barrier_writes();
+	test_phase5_performance_counters();
 	test_write_chunk_and_image_soft_budget();
 	test_dedup_limit_and_ranges();
 	puts("mfs4_journal_test: all tests passed");

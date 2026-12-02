@@ -19,14 +19,31 @@ enum mfs4_journal_runtime_state {
 };
 
 /*
- * Diagnostic counters for verifying that the volatile state cache removes
- * Commit Record reads from ordinary transaction begin. Reads performed by
- * mount scan, explicit pending checks and replay are counted as well.
+ * Volatile diagnostics for Phase 3 cache verification and Phase 5
+ * performance acceptance. Image histogram buckets are exact unique-image
+ * counts (0..64); write chunk buckets are <=32/64/128/256 KiB and >256 KiB.
+ * Flush times are MINIX clock ticks and must be interpreted using sys_hz().
  */
+#define MFS4_WRITE_CHUNK_HISTOGRAM_BUCKETS 5U
+
 struct mfs4_journal_counters {
 	uint64_t tx_begin_count;
 	uint64_t tx_begin_cached_count;
 	uint64_t commit_record_read_count;
+	uint64_t tx_commit_count;
+	uint64_t tx_commit_success_count;
+	uint64_t tx_commit_barrier_success_count;
+	uint64_t tx_abort_count;
+	uint64_t write_chunk_barrier_count;
+	uint64_t image_count_histogram[MFS4_JOURNAL_MAX_IMAGES + 1U];
+	uint64_t barrier_flush_count[4];
+	uint64_t lmfs_flush_ticks;
+	uint64_t device_flush_ticks;
+	uint64_t journal_bytes_written;
+	uint64_t write_chunk_count;
+	uint64_t write_chunk_bytes;
+	uint64_t write_chunk_histogram[MFS4_WRITE_CHUNK_HISTOGRAM_BUCKETS];
+	uint64_t recovery_ticks;
 };
 
 /* MFS4 4.1 Phase 2 write transaction limits (software-only; disk format v1). */
@@ -142,6 +159,10 @@ int mfs4_journal_mount_replay(const struct mfs4_journal_io *io,
     enum mfs4_journal_runtime_state *runtime_state);
 void mfs4_journal_get_counters(struct mfs4_journal_counters *out);
 void mfs4_journal_reset_counters(void);
+void mfs4_journal_note_lmfs_flush_ticks(uint64_t ticks);
+void mfs4_journal_note_device_flush_ticks(uint64_t ticks);
+void mfs4_journal_note_write_chunk(size_t bytes);
+void mfs4_journal_note_recovery_ticks(uint64_t ticks);
 int mfs4_journal_tx_get_meta(struct mfs4_journal_tx *tx,
     uint64_t home_block, uint32_t metadata_type, uint8_t **image_out);
 int mfs4_journal_tx_find_meta(struct mfs4_journal_tx *tx,

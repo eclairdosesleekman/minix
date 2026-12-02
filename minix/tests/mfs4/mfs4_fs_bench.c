@@ -20,6 +20,9 @@
 #define SMALL_WRITE_SIZE 4096U
 #define SEQUENTIAL_CHUNK (1024U * 1024U)
 
+static const char *run_cache_state = "unspecified";
+static uint64_t run_number;
+
 static int
 make_path(char *dst, size_t size, const char *dir, const char *name)
 {
@@ -75,9 +78,9 @@ report_result(const char *label, const char *workload, uint64_t operations,
 	    ((double)bytes / (1024.0 * 1024.0)) / seconds : 0.0;
 	uint64_t elapsed_us = elapsed_ns / 1000U;
 
-	printf("%s,%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64
-	    ",%.2f,%.2f\n", label, workload, operations, bytes,
-	    elapsed_us, ops_per_sec, mib_per_sec);
+	printf("%s,%s,%" PRIu64 ",%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64
+	    ",%.2f,%.2f\n", label, run_cache_state, run_number, workload,
+	    operations, bytes, elapsed_us, ops_per_sec, mib_per_sec);
 }
 
 static int
@@ -251,6 +254,153 @@ out:
 }
 
 static void
+cleanup_many_small_files(const char *dir, uint64_t count)
+{
+	char tree[PATH_MAX], group[PATH_MAX], path[PATH_MAX];
+	uint64_t i, groups = (count + 63U) / 64U;
+
+	if (make_path(tree, sizeof(tree), dir, "many-small-files") != 0)
+		return;
+	for (i = 0; i < count; i++) {
+		char group_name[32], file_name[32];
+		(void)snprintf(group_name, sizeof(group_name), "d%04" PRIu64,
+		    i / 64U);
+		(void)snprintf(file_name, sizeof(file_name), "f%06" PRIu64, i);
+		if (make_path(group, sizeof(group), tree, group_name) == 0 &&
+		    make_path(path, sizeof(path), group, file_name) == 0)
+			(void)unlink(path);
+	}
+	for (i = 0; i < groups; i++) {
+		char group_name[32];
+		(void)snprintf(group_name, sizeof(group_name), "d%04" PRIu64, i);
+		if (make_path(group, sizeof(group), tree, group_name) == 0)
+			(void)rmdir(group);
+	}
+	(void)rmdir(tree);
+}
+
+static int
+bench_many_small_files(const char *dir, const char *label, uint64_t count)
+{
+	char tree[PATH_MAX], group[PATH_MAX], path[PATH_MAX];
+	char group_name[32], file_name[32];
+	const uint8_t payload[64] = {
+		0x4d, 0x46, 0x53, 0x34, 0x2d, 0x34, 0x2e, 0x31
+	};
+	uint64_t start, end, i, groups = (count + 63U) / 64U;
+	int fd;
+
+	if (make_path(tree, sizeof(tree), dir, "many-small-files") != 0)
+		return -1;
+	if (now_ns(&start) != 0)
+		return -1;
+	if (mkdir(tree, 0700) != 0)
+		return -1;
+	for (i = 0; i < count; i++) {
+		(void)snprintf(group_name, sizeof(group_name), "d%04" PRIu64,
+		    i / 64U);
+		(void)snprintf(file_name, sizeof(file_name), "f%06" PRIu64, i);
+		if (make_path(group, sizeof(group), tree, group_name) != 0 ||
+		    make_path(path, sizeof(path), group, file_name) != 0)
+			goto fail;
+		if ((i % 64U) == 0 && mkdir(group, 0700) != 0)
+			goto fail;
+		fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+		if (fd < 0)
+			goto fail;
+		if (write_all(fd, payload, sizeof(payload)) != 0) {
+			int saved = errno;
+			(void)close(fd);
+			errno = saved;
+			goto fail;
+		}
+		if (close(fd) != 0)
+			goto fail;
+	}
+	/* Include unlink and directory removal in the metadata workload time. */
+	cleanup_many_small_files(dir, count);
+	if (now_ns(&end) != 0)
+		return -1;
+	report_result(label, "many_small_files",
+	    count * 2U + groups * 2U, count * sizeof(payload), end - start);
+	return 0;
+
+fail:
+	{
+		int saved = errno;
+		cleanup_many_small_files(dir, count);
+		errno = saved;
+	}
+	return -1;
+}
+
+static int
+bench_chunk_write(const char *dir, const char *label, uint64_t mebibytes,
+    size_t chunk_size)
+{
+	char path[PATH_MAX], workload[64];
+	uint8_t *buffer;
+	uint64_t total_bytes = mebibytes * 1024U * 1024U;
+	uint64_t start, end, written = 0, operations = 0;
+	int fd, result = -1;
+
+	(void)snprintf(workload, sizeof(workload), "chunk_write_%uk",
+	    (unsigned int)(chunk_size / 1024U));
+	if (make_path(path, sizeof(path), dir, workload) != 0)
+		return -1;
+	buffer = malloc(chunk_size);
+	if (buffer == NULL)
+		return -1;
+	memset(buffer, 0x6b, chunk_size);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0) {
+		free(buffer);
+		return -1;
+	}
+	if (now_ns(&start) != 0)
+		goto out;
+	while (written < total_bytes) {
+		size_t amount = chunk_size;
+		if ((uint64_t)amount > total_bytes - written)
+			amount = (size_t)(total_bytes - written);
+		if (write_all(fd, buffer, amount) != 0)
+			goto out;
+		written += amount;
+		operations++;
+	}
+	if (fsync(fd) != 0 || now_ns(&end) != 0)
+		goto out;
+	report_result(label, workload, operations, written, end - start);
+	result = 0;
+out:
+	{
+		int saved = errno;
+		if (close(fd) != 0 && result == 0)
+			result = -1;
+		(void)unlink(path);
+		free(buffer);
+		errno = saved;
+	}
+	return result;
+}
+
+static int
+bench_chunk_sweep(const char *dir, const char *label, uint64_t mebibytes)
+{
+	static const size_t chunks[] = {
+		32U * 1024U, 64U * 1024U, 128U * 1024U,
+		256U * 1024U, 1024U * 1024U
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+		if (bench_chunk_write(dir, label, mebibytes, chunks[i]) != 0)
+			return -1;
+	}
+	return 0;
+}
+
+static void
 cleanup(const char *dir)
 {
 	static const char * const names[] = {
@@ -284,6 +434,22 @@ parse_count(const char *text, uint64_t maximum, uint64_t *value)
 	return 0;
 }
 
+static int
+parse_run_number(const char *text, uint64_t *value)
+{
+	char *end;
+	unsigned long long parsed;
+
+	errno = 0;
+	parsed = strtoull(text, &end, 10);
+	if (errno != 0 || *text == '\0' || *end != '\0' || parsed > 1000000U) {
+		errno = EINVAL;
+		return -1;
+	}
+	*value = (uint64_t)parsed;
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -292,10 +458,11 @@ main(int argc, char **argv)
 	uint64_t iterations = 200, sequential_mib = 64;
 	struct stat st;
 	int n;
+	const char *only_workload = "all";
 
-	if (argc < 3 || argc > 5) {
+	if (argc < 3 || argc > 8) {
 		fprintf(stderr,
-		    "usage: %s mountpoint label [iterations [sequential-MiB]]\n",
+		    "usage: %s mountpoint label [iterations [sequential-MiB [initial|warm [run-number [all|1m_write]]]]]\n",
 		    argv[0]);
 		return 2;
 	}
@@ -312,6 +479,31 @@ main(int argc, char **argv)
 		fprintf(stderr, "invalid sequential MiB count: %s\n", argv[4]);
 		return 2;
 	}
+	if (argc >= 6) {
+		if (strcmp(argv[5], "initial") != 0 &&
+		    strcmp(argv[5], "warm") != 0) {
+			fprintf(stderr, "cache-state must be initial or warm\n");
+			return 2;
+		}
+		run_cache_state = argv[5];
+	}
+	if (argc >= 7 && parse_run_number(argv[6], &run_number) != 0) {
+		fprintf(stderr, "invalid run number: %s\n", argv[6]);
+		return 2;
+	}
+	if (argc >= 8) {
+		only_workload = argv[7];
+		if (strcmp(only_workload, "all") != 0 &&
+		    strcmp(only_workload, "1m_write") != 0) {
+			fprintf(stderr, "workload must be all or 1m_write\n");
+			return 2;
+		}
+		if (strcmp(only_workload, "1m_write") == 0 &&
+		    sequential_mib != 1) {
+			fprintf(stderr, "1m_write mode requires sequential-MiB=1\n");
+			return 2;
+		}
+	}
 	if (stat(argv[1], &st) != 0 || !S_ISDIR(st.st_mode)) {
 		perror(argv[1]);
 		return 1;
@@ -327,13 +519,22 @@ main(int argc, char **argv)
 		return 1;
 	}
 	label = argv[2];
-	puts("format,workload,operations,bytes,elapsed_us,ops_per_sec,mib_per_sec");
+	puts("filesystem,cache_state,run,workload,operations,bytes,elapsed_us,ops_per_sec,mib_per_sec");
 
-	if (bench_create_unlink(dir, label, iterations) != 0 ||
+	if (strcmp(only_workload, "1m_write") == 0) {
+		/* One write(2) request of exactly 1 MiB, isolated for flush counters. */
+		if (bench_sequential_write(dir, label, 1) != 0) {
+			perror("mfs4_fs_bench 1m_write");
+			cleanup(dir);
+			return 1;
+		}
+	} else if (bench_create_unlink(dir, label, iterations) != 0 ||
 	    bench_rename(dir, label, iterations) != 0 ||
 	    bench_small_write(dir, label, iterations) != 0 ||
 	    bench_sequential_write(dir, label, sequential_mib) != 0 ||
-	    bench_fsync(dir, label, iterations) != 0) {
+	    bench_fsync(dir, label, iterations) != 0 ||
+	    bench_many_small_files(dir, label, iterations) != 0 ||
+	    bench_chunk_sweep(dir, label, sequential_mib) != 0) {
 		perror("mfs4_fs_bench");
 		cleanup(dir);
 		return 1;
