@@ -33,9 +33,16 @@ of non-write metadata transactions performed by mount and unmount.
 
 ## 2. Filesystem benchmark matrix
 
-Build the host/guest benchmark tools:
+Build mfs4_fs_bench with the MINIX target compiler for use inside the guest.
+The repository Makefile can also build a host binary for CI smoke tests.
+The comparison script runs on the host with Python 3:
 
-    make -C minix/tests/mfs4 mfs4_fs_bench mfs4_perf_compare.py
+    make -C minix/tests/mfs4 mfs4_fs_bench
+    python3 minix/tests/mfs4/mfs4_perf_compare.py --help
+
+Build mfs4_install_tree_stats with the MINIX target compiler and stage that
+target binary on the installation media. A host-built Linux binary cannot be
+executed by the MINIX installer.
 
 The benchmark retains the detailed-design workloads:
 create_unlink, rename, small_write_4k, sequential_write_1m, and
@@ -44,9 +51,10 @@ for 32 KiB, 64 KiB, 128 KiB, 256 KiB, and 1 MiB write requests. The extra
 workloads help expose metadata scaling and chunk-boundary behavior; they do
 not replace the five named baseline workloads.
 
-On the running MINIX guest, run the matrix once per filesystem image and
-append all samples to a common CSV. Keep a single mountpoint path, for example
-/mnt/test, while remounting each image between runs:
+On the running MINIX guest, change to minix/tests/mfs4 (or set
+MFS4_BENCH_BIN to the full executable path), run the matrix once per filesystem
+image, and append all samples to a common CSV. Keep a single mountpoint path,
+for example /mnt/test, while remounting each image between runs:
 
     ./mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS3
     ./mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS4_0
@@ -158,8 +166,9 @@ from Table 17:
   same qcow2/HDD conditions.
 - create_unlink and rename: MFS4 4.1 median elapsed time no more than 5%
   worse than MFS4 4.0.
-- MFS3: compare its current benchmark with the Phase 0 MFS3 reference; require
-  no significant functional or performance regression.
+- MFS3: compare its current benchmark with the Phase 0 MFS3 reference and
+  review the MFS3 regression suite; require no significant functional or
+  performance regression. The design specifies no numeric MFS3 tolerance.
 
 Example comparison invocation:
 
@@ -173,11 +182,15 @@ Example comparison invocation:
       --candidate-barrier-log /tmp/mfs4-1-1m-console.log \
       --summary-csv /tmp/mfs4-phase5-summary.csv
 
-The script returns 2 if required samples or evidence are missing, 1 when a
-measured target fails, and 0 only when all supplied comparisons pass. Missing
-MFS3 reference, installer records, or isolated barrier logs must not be
-interpreted as a pass. Absolute installation-time limits are deliberately not
-used because the detailed design requires a fixed comparison host.
+The script returns 2 if required samples/evidence are missing or an
+MFS3 manual regression review is still required, 1 when a measured numeric
+target fails, and 0 only when all supplied numeric comparisons pass and no
+manual review remains. Since the design sets no numeric MFS3 tolerance,
+MFS3 medians/MAD are reported for manual review and do not receive an
+invented automatic threshold. Missing MFS3 reference, installer records, or
+isolated barrier logs must not be interpreted as a pass. Absolute
+installation-time limits are deliberately not used because the detailed
+design requires a fixed comparison host.
 
 If a target is missed, classify it using the collected flush latency, image
 count histogram, journal bytes/write amplification, qcow2 growth, host free
