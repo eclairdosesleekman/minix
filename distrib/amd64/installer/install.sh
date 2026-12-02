@@ -12,6 +12,11 @@ EFI_IMAGE=$(env | sed -n 's/^EFI_IMAGE=//p')
 # This copy is staged by x86_64_uefi_cdimage.sh and is newer than the
 # MAKEDEV script shipped in the minix-base release set.
 MAKEDEV_SOURCE=/minix-MAKEDEV
+INSTALL_TIMING_LOG=$(env | sed -n 's/^MFS4_INSTALL_TIMING=//p')
+INSTALL_TIMING_LABEL=$(env | sed -n 's/^MFS4_INSTALL_LABEL=//p')
+INSTALL_TREE_STATS=$(env | sed -n 's/^MFS4_INSTALL_TREE_STATS=//p')
+INSTALL_TIMING_ENABLED=no
+INSTALL_TOTAL_START=0
 DISK=c0d0
 ESP=/dev/$DISK"p0"
 ROOT=/dev/$DISK"p1"
@@ -30,6 +35,20 @@ MOUNTED_HOME=no
 
 fail() { echo "minix-install: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"; }
+
+install_timer_now() {
+	date +%s
+}
+
+install_timer_record() {
+	[ "$INSTALL_TIMING_ENABLED" = yes ] || return 0
+	timing_phase=$1
+	timing_start=$2
+	timing_end=$(install_timer_now)
+	printf '%s,%s,%s,%s,%s\n' "$INSTALL_TIMING_LABEL" "$timing_phase" \
+	    "$timing_start" "$timing_end" "$((timing_end - timing_start))" \
+	    >> "$INSTALL_TIMING_LOG"
+}
 
 select_mfs_version() {
 	echo
@@ -215,6 +234,10 @@ if [ "$MODE" = automatic ]; then
 	printf "To continue, type ERASE %s: " "$DISK"
 	read CONFIRM || fail "installation cancelled"
 	[ "$CONFIRM" = "ERASE $DISK" ] || fail "confirmation did not match; disk unchanged"
+	if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+		partition_start=$(install_timer_now)
+		INSTALL_TOTAL_START=$partition_start
+	fi
 	gpt create -f "$DISKDEV" || fail "could not create GPT"
 	gpt add -a 1m -i 1 -s "$EFI_MB"m -t efi -l "EFI system" "$DISKDEV" || fail "could not create ESP"
 	gpt add -a 1m -i 2 -s "$ROOT_MB"m -t mfs -l "MINIX root" "$DISKDEV" || fail "could not create root"
@@ -225,6 +248,9 @@ if [ "$MODE" = automatic ]; then
 		gpt add -a 1m -i 3 -t mfs -l "MINIX usr" "$DISKDEV" || fail "could not create /usr"
 	fi
 	gpt set -a bootme -i 2 "$DISKDEV" || fail "could not mark root bootable"
+	if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+		install_timer_record partition "$partition_start"
+	fi
 else
 	echo
 	echo "Existing GPT partition table:"
@@ -304,6 +330,25 @@ fi
 need mkfs.mfs
 need dd
 need pax
+if [ -n "$INSTALL_TIMING_LOG" ]; then
+	need date
+	[ -n "$INSTALL_TIMING_LABEL" ] || INSTALL_TIMING_LABEL=MFS$MFS_VERSION
+	case "$INSTALL_TIMING_LABEL" in *,*|*'
+'*) fail "MFS4_INSTALL_LABEL must not contain commas or newlines" ;; esac
+	if [ ! -s "$INSTALL_TIMING_LOG" ]; then
+		printf 'filesystem,phase,start_epoch,end_epoch,elapsed_s\n' > "$INSTALL_TIMING_LOG"
+	fi
+	INSTALL_TIMING_ENABLED=yes
+	if [ "$INSTALL_TOTAL_START" -eq 0 ]; then
+		INSTALL_TOTAL_START=$(install_timer_now)
+	fi
+fi
+if [ -n "$INSTALL_TREE_STATS" ]; then
+	[ -x "$INSTALL_TREE_STATS" ] || fail "MFS4_INSTALL_TREE_STATS is not executable: $INSTALL_TREE_STATS"
+fi
+if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+	mkfs_start=$(install_timer_now)
+fi
 echo
 echo "Creating filesystems..."
 mkfs_mfs "$ROOT" || fail "could not create root MFS$MFS_VERSION filesystem"
@@ -311,8 +356,15 @@ if [ "$HOME_ENABLED" = yes ] && [ "$PRESERVE_HOME" != yes ]; then
 	mkfs_mfs -B "$BLOCK_BYTES" "$HOME_PART" || fail "could not create /home MFS$MFS_VERSION filesystem"
 fi
 mkfs_mfs -B "$BLOCK_BYTES" "$USR_PART" || fail "could not create /usr MFS$MFS_VERSION filesystem"
+if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+	install_timer_record mkfs "$mkfs_start"
+	bootloader_start=$(install_timer_now)
+fi
 dd if="$EFI_IMAGE" of="$ESP" bs=64k || fail "could not write UEFI system partition image"
 sync
+if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+	install_timer_record bootloader "$bootloader_start"
+fi
 
 echo
 echo "Step 7: Installing release sets"
@@ -347,7 +399,13 @@ install_set() {
 	echo "Extracting $set_name..."
 	# The destination was just formatted, so do not stage files under
 	# temporary names and rename them into place during extraction.
+	if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+		pax_start=$(install_timer_now)
+	fi
 	(cd "$MNT" && PAX_DIRECT_EXTRACT=1 pax -rzv -pe -f "$set_file") || fail "failed to extract $set_name"
+	if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+		install_timer_record "pax_$set_name" "$pax_start"
+	fi
 }
 # Install every release set on the media, as the 32-bit setup script does.
 # The kernel set is extracted last so its temporary boot files can be moved
@@ -360,6 +418,9 @@ for set_file in "$SETS_DIR"/*.tgz; do
 done
 echo "Installing amd64 kernel and boot modules..."
 install_set minix-kernel
+if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+	post_install_start=$(install_timer_now)
+fi
 [ -d "$MNT/boot/minix/.temp" ] || fail "kernel set did not contain boot/minix/.temp"
 mkdir -p "$MNT/boot/minix_default"
 for file in "$MNT"/boot/minix/.temp/*; do
@@ -449,12 +510,25 @@ if [ -n "$CD_DEVICE" ]; then
 	echo "cddrive=$CD_DEVICE" >> "$MNT/usr/etc/rc.package"
 fi
 sync
+if [ -n "$INSTALL_TREE_STATS" ]; then
+	tree_log="$INSTALL_TIMING_LOG.tree.csv"
+	if [ ! -s "$tree_log" ]; then
+		printf 'filesystem,files,directories,symlinks,special_nodes,file_bytes,size_le_4k,size_4k_64k,size_64k_1m,size_gt_1m\n' > "$tree_log"
+	fi
+	"$INSTALL_TREE_STATS" "$MNT" "$INSTALL_TIMING_LABEL" >> "$tree_log" || fail "could not collect installed file-tree statistics"
+fi
+if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+	install_timer_record post_install "$post_install_start"
+fi
 [ "$MOUNTED_HOME" != yes ] || { umount "$MNT/home" || fail "could not unmount /home"; MOUNTED_HOME=no; }
 umount "$MNT/usr" || fail "could not unmount /usr"
 MOUNTED_USR=no
 umount "$MNT" || fail "could not unmount root"
 MOUNTED_ROOT=no
 sync
+if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
+	install_timer_record total "$INSTALL_TOTAL_START"
+fi
 
 echo
 echo "MINIX 3.4.0 amd64 has been installed on $DISKDEV."
