@@ -344,7 +344,7 @@ bench_chunk_write(const char *dir, const char *label, uint64_t mebibytes,
 	uint64_t start, end, written = 0, operations = 0;
 	int fd, result = -1;
 
-	(void)snprintf(workload, sizeof(workload), "chunk_write_%zuk",
+	(void)snprintf(workload, sizeof(workload), "chunk_write_%uk",
 	    (unsigned int)(chunk_size / 1024U));
 	if (make_path(path, sizeof(path), dir, workload) != 0)
 		return -1;
