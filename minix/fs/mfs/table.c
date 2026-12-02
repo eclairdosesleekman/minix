@@ -11,6 +11,7 @@
 #include "super.h"
 #include <sys/time.h>
 #include <minix/mfs4_disk.h>
+#include "mfs4_journal.h"
 
 /*
  * One VFS mutation is one MFS4 metadata transaction.  All MFS4 metadata
@@ -55,13 +56,11 @@ mfs4_mutation_end(int result)
 }
 
 /*
- * Keep each ordinary file write below the 64-image journal limit.  Eight
- * blocks plus an unaligned first block touch at most nine logical data blocks;
- * the corresponding inode, bitmap and indirect metadata fit comfortably
- * within one fixed journal transaction.  Return only bytes whose chunk has
- * crossed its commit point.
+ * Bound ordinary MFS4 write transactions to 256 KiB.  The read/write loop
+ * may close an individual transaction earlier when its soft journal-image
+ * budget is reached; the outer loop resumes at the first uncommitted byte.
+ * Return only bytes whose transaction has crossed its commit point.
  */
-#define MFS4_WRITE_TX_CHUNK_BYTES (8U * MFS4_BLOCK_SIZE)
 
 static ssize_t
 mfs4_write_request(ino_t ino_nr, struct fsdriver_data *data, size_t bytes,
@@ -82,9 +81,7 @@ mfs4_write_request(ino_t ino_nr, struct fsdriver_data *data, size_t bytes,
 		return -EFBIG;
 
 	while (committed < bytes) {
-		chunk = bytes - committed;
-		if (chunk > MFS4_WRITE_TX_CHUNK_BYTES)
-			chunk = MFS4_WRITE_TX_CHUNK_BYTES;
+		chunk = mfs4_write_tx_chunk_size(bytes - committed);
 
 		if ((r = mfs4_mutation_begin()) != OK)
 			return committed != 0 ? (ssize_t)committed : -r;
@@ -101,9 +98,12 @@ mfs4_write_request(ino_t ino_nr, struct fsdriver_data *data, size_t bytes,
 		if ((r = mfs4_tx_commit()) != OK)
 			return committed != 0 ? (ssize_t)committed : -r;
 
+		/*
+		 * A positive short result means fs_readwrite_offset stopped at
+		 * the soft image budget. Commit it, then resume the remaining
+		 * request bytes in a fresh transaction.
+		 */
 		committed += (size_t)result;
-		if ((size_t)result < chunk)
-			break;
 	}
 	return (ssize_t)committed;
 }
