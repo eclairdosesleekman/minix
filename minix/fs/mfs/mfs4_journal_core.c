@@ -8,6 +8,21 @@
 #include <string.h>
 #include "mfs4_journal.h"
 
+static struct mfs4_journal_counters journal_counters;
+
+void
+mfs4_journal_get_counters(struct mfs4_journal_counters *out)
+{
+	if (out != NULL)
+		*out = journal_counters;
+}
+
+void
+mfs4_journal_reset_counters(void)
+{
+	memset(&journal_counters, 0, sizeof(journal_counters));
+}
+
 #if defined(MFS_SERVER) && (ENODATA > 0 || ENOENT > 0 || EINVAL > 0)
 #error "MFS4 portable core compiled with userland (positive) errno inside the MFS server"
 #endif
@@ -108,6 +123,7 @@ read_commit(const struct mfs4_journal_io *io,
 {
 	int r;
 
+	journal_counters.commit_record_read_count++;
 	r = io->read_block(io->cookie, MFS4_JOURNAL_COMMIT_BLOCK, commit);
 	if (r != 0)
 		return r;
@@ -237,12 +253,28 @@ mfs4_journal_validate(const struct mfs4_journal_io *io)
 	return 1;
 }
 
+static int
+mfs4_journal_tx_begin_init(struct mfs4_journal_tx *tx,
+    const struct mfs4_journal_io *io, uint64_t sequence,
+    enum mfs4_journal_runtime_state *runtime_state)
+{
+	if (tx == NULL || !io_valid(io))
+		return EINVAL;
+	tx->io = io;
+	tx->runtime_state = runtime_state;
+	tx->sequence = sequence;
+	tx->count = 0;
+	tx->active = 1;
+	return 0;
+}
+
 int
 mfs4_journal_tx_begin(struct mfs4_journal_tx *tx,
     const struct mfs4_journal_io *io, uint64_t sequence)
 {
 	int pending;
 
+	journal_counters.tx_begin_count++;
 	if (tx == NULL || !io_valid(io))
 		return EINVAL;
 	pending = mfs4_journal_pending(io);
@@ -250,12 +282,68 @@ mfs4_journal_tx_begin(struct mfs4_journal_tx *tx,
 		return pending;
 	if (pending)
 		return EBUSY;
+	return mfs4_journal_tx_begin_init(tx, io, sequence, NULL);
+}
 
-	/* Reset descriptors only; all 64 image buffers are preallocated. */
-	tx->io = io;
-	tx->sequence = sequence;
-	tx->count = 0;
-	tx->active = 1;
+int
+mfs4_journal_tx_begin_cached(struct mfs4_journal_tx *tx,
+    const struct mfs4_journal_io *io, uint64_t sequence,
+    enum mfs4_journal_runtime_state *runtime_state)
+{
+	journal_counters.tx_begin_count++;
+	journal_counters.tx_begin_cached_count++;
+	if (runtime_state == NULL)
+		return EINVAL;
+	switch (*runtime_state) {
+	case MFS4_JSTATE_EMPTY:
+		break;
+	case MFS4_JSTATE_UNKNOWN:
+		return EIO;
+	case MFS4_JSTATE_COMMITTED:
+		return EBUSY;
+	case MFS4_JSTATE_FAILED_RO:
+		return EROFS;
+	default:
+		return EINVAL;
+	}
+	return mfs4_journal_tx_begin_init(tx, io, sequence, runtime_state);
+}
+
+int
+mfs4_journal_mount_scan(const struct mfs4_journal_io *io,
+    enum mfs4_journal_runtime_state *runtime_state)
+{
+	int r;
+
+	if (runtime_state == NULL)
+		return EINVAL;
+	*runtime_state = MFS4_JSTATE_UNKNOWN;
+	r = mfs4_journal_validate(io);
+	if (r < 0) {
+		*runtime_state = MFS4_JSTATE_FAILED_RO;
+		return -r;
+	}
+	*runtime_state = r == 0 ? MFS4_JSTATE_EMPTY :
+	    MFS4_JSTATE_COMMITTED;
+	return 0;
+}
+
+int
+mfs4_journal_mount_replay(const struct mfs4_journal_io *io,
+    enum mfs4_journal_runtime_state *runtime_state)
+{
+	int r;
+
+	if (runtime_state == NULL ||
+	    *runtime_state != MFS4_JSTATE_COMMITTED)
+		return EINVAL;
+	r = mfs4_journal_replay(io);
+	if (r != 0) {
+		*runtime_state = MFS4_JSTATE_FAILED_RO;
+		return r;
+	}
+	/* Replay includes the durable home flush and Commit Record clear flush. */
+	*runtime_state = MFS4_JSTATE_EMPTY;
 	return 0;
 }
 
@@ -319,9 +407,14 @@ mfs4_journal_tx_abort(struct mfs4_journal_tx *tx)
 {
 	if (tx == NULL)
 		return;
+	/* Never turn a transaction back to EMPTY after its commit point. */
+	if (tx->runtime_state != NULL &&
+	    *tx->runtime_state == MFS4_JSTATE_COMMITTED)
+		*tx->runtime_state = MFS4_JSTATE_FAILED_RO;
 	tx->active = 0;
 	tx->count = 0;
 	tx->io = NULL;
+	tx->runtime_state = NULL;
 	tx->sequence = 0;
 }
 
@@ -332,10 +425,12 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	uint32_t i, images_crc;
 	int err, commit_attempted = 0;
 	const struct mfs4_journal_io *io;
+	enum mfs4_journal_runtime_state *runtime_state;
 
 	if (tx == NULL || !tx->active || !io_valid(tx->io))
 		return EINVAL;
 	io = tx->io;
+	runtime_state = tx->runtime_state;
 	if (tx->count == 0) {
 		mfs4_journal_tx_abort(tx);
 		return 0;
@@ -412,6 +507,10 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
+	/* B2 is durable: remember that replay is now mandatory. */
+	if (runtime_state != NULL)
+		*runtime_state = MFS4_JSTATE_COMMITTED;
+
 	/* Commit point reached. Redo images may now be applied to home blocks. */
 	for (i = 0; i < tx->count; i++) {
 		if ((err = io->write_block(io->cookie,
@@ -428,6 +527,9 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
+	/* B4 is durable; only now may the cached state become EMPTY. */
+	if (runtime_state != NULL)
+		*runtime_state = MFS4_JSTATE_EMPTY;
 	mfs4_journal_tx_abort(tx);
 	return 0;
 
@@ -437,6 +539,8 @@ precommit_fail:
 
 uncertain_fail:
 	(void)commit_attempted;
+	if (runtime_state != NULL)
+		*runtime_state = MFS4_JSTATE_FAILED_RO;
 	if (io->fail_closed != NULL)
 		io->fail_closed(io->cookie);
 	tx->active = 0;
