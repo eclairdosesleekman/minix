@@ -43,7 +43,8 @@ test: ${TESTS} ${GUEST_TESTS} ${PHASE5_TESTS}
 	./mfs4_acl_test
 	./mfs4_fsck_test
 	sh -n mfs4_perf_matrix.sh
-	python3 -m py_compile mfs4_perf_compare.py
+	python3 -m py_compile mfs4_perf_compare.py check_phase5_instrumentation.py
+	python3 check_phase5_instrumentation.py
 	@tmp=$(mktemp -d); \
 		./mfs4_fs_bench "$tmp" HOST_SMOKE 2 1 warm 1 all > "$tmp/all.csv" && \
 		grep -q 'many_small_files' "$tmp/all.csv" && \
