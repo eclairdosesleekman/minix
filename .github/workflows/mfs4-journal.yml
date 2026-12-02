@@ -15,6 +15,7 @@ on:
       - "minix/tests/mfs4/**"
       - "minix/drivers/storage/virtio_blk/**"
       - "minix/drivers/storage/ahci/**"
+      - "distrib/amd64/installer/install.sh"
   push:
     branches:
       - master
@@ -40,3 +41,5 @@ jobs:
         run: make -C minix/tests/mfs4 clean test
       - name: Check LMFS and block-driver flush contract
         run: python3 minix/tests/mfs4/check_phase4_device_flush.py
+      - name: Check amd64 installer timing syntax
+        run: sh -n distrib/amd64/installer/install.sh
