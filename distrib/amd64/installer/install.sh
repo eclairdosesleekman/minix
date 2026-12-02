@@ -42,9 +42,15 @@ need() { command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1
 if [ -n "$INSTALL_TIMING_LOG" ]; then
 	need date
 	INSTALL_TIMING_REQUESTED=yes
+	: >> "$INSTALL_TIMING_LOG" || fail "cannot write MFS4_INSTALL_TIMING log: $INSTALL_TIMING_LOG"
+	case "$INSTALL_TIMING_LABEL" in *,*|*'
+'*) fail "MFS4_INSTALL_LABEL must not contain commas or newlines" ;; esac
 fi
-if [ -n "$INSTALL_TREE_STATS" ] && [ -z "$INSTALL_TIMING_LOG" ]; then
-	fail "MFS4_INSTALL_TREE_STATS requires MFS4_INSTALL_TIMING"
+if [ -n "$INSTALL_TREE_STATS" ]; then
+	[ -n "$INSTALL_TIMING_LOG" ] ||
+	    fail "MFS4_INSTALL_TREE_STATS requires MFS4_INSTALL_TIMING"
+	[ -x "$INSTALL_TREE_STATS" ] ||
+	    fail "MFS4_INSTALL_TREE_STATS is not executable: $INSTALL_TREE_STATS"
 fi
 
 install_timer_now() {
