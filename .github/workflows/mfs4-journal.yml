@@ -28,6 +28,8 @@ on:
       - "minix/include/minix/mfs4_disk.h"
       - "minix/include/minix/posix_acl.h"
       - "minix/tests/mfs4/**"
+      - "minix/drivers/storage/virtio_blk/**"
+      - "minix/drivers/storage/ahci/**"
 
 jobs:
   journal-host-tests:
