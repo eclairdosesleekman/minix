@@ -8,6 +8,7 @@
 #include <sys/param.h>
 #include <sys/dirent.h>
 #include <minix/mfs4_disk.h>
+#include "mfs4_journal.h"
 #include <assert.h>
 
 
@@ -100,6 +101,18 @@ fs_readwrite_offset(ino_t ino_nr, struct fsdriver_data *data, size_t nrbytes,
 		  if (chunk > (unsigned int) bytes_left) chunk = bytes_left;
 	  }
 	  
+	  /*
+	   * Stop at the soft image budget between logical block operations.
+	   * One rw_chunk can add at most eight unique images (data allocation,
+	   * three indirect levels, their bitmap blocks, and the inode table),
+	   * so the 48-image soft limit leaves room below the hard 64-image cap.
+	   * Returning cum_io here lets the caller commit a safe contiguous
+	   * short chunk and continue the request in its next transaction.
+	   */
+	  if (call == FSC_WRITE && rip->i_sp->s_version == V4 &&
+	      mfs4_tx_image_budget_reached(mfs4_tx_image_count()))
+		  break;
+
 	  /* Read or write 'chunk' bytes. */
 	  r = rw_chunk(rip, (u64_t)position, off, chunk,
 		nrbytes, call, data, data_offset + cum_io, block_size, &completed);
