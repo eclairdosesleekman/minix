@@ -45,14 +45,7 @@ test: ${TESTS} ${GUEST_TESTS} ${PHASE5_TESTS}
 	sh -n mfs4_perf_matrix.sh
 	python3 -m py_compile mfs4_perf_compare.py check_phase5_instrumentation.py
 	python3 check_phase5_instrumentation.py
-	@tmp=$(mktemp -d); \
-		./mfs4_fs_bench "$tmp" HOST_SMOKE 2 1 warm 1 all > "$tmp/all.csv" && \
-		grep -q 'many_small_files' "$tmp/all.csv" && \
-		grep -q 'chunk_write_256k' "$tmp/all.csv" && \
-		./mfs4_fs_bench "$tmp" HOST_SMOKE 1 1 warm 2 1m_write > "$tmp/one-mib.csv" && \
-		grep -q 'sequential_write_1m' "$tmp/one-mib.csv" && \
-		./mfs4_install_tree_stats "$tmp" HOST_SMOKE > "$tmp/tree.csv" && \
-		grep -q 'HOST_SMOKE' "$tmp/tree.csv"; result=$?; rm -rf "$tmp"; exit $result
+	sh mfs4_phase5_smoke.sh
 
 clean:
 	rm -f ${TESTS} ${GUEST_TESTS} ${PHASE5_TESTS}
