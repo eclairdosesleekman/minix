@@ -14,12 +14,24 @@ from pathlib import Path
 def load_bench(path: Path):
     groups = defaultdict(list)
     with path.open(newline="", encoding="utf-8") as stream:
-        for row in csv.DictReader(stream):
+        reader = csv.DictReader(stream)
+        if not reader.fieldnames:
+            raise ValueError(f"{path}: missing CSV header")
+        # Phase 0/older mfs4_fs_bench CSVs used a 'format' column and had no
+        # run/cache-state fields. Retain compatibility, but treat those rows
+        # as warm samples; collection conditions still need external review.
+        label_field = ("filesystem" if "filesystem" in reader.fieldnames else
+                       "format" if "format" in reader.fieldnames else None)
+        if label_field is None:
+            raise ValueError(f"{path}: expected filesystem or legacy format column")
+        for index, row in enumerate(reader, 1):
             try:
+                row["filesystem"] = row[label_field]
+                row["cache_state"] = row.get("cache_state") or "warm"
                 row["elapsed_us"] = float(row["elapsed_us"])
                 row["ops_per_sec"] = float(row["ops_per_sec"])
                 row["mib_per_sec"] = float(row["mib_per_sec"])
-                row["run"] = int(row["run"])
+                row["run"] = int(row.get("run") or index)
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f"{path}: invalid benchmark row {row}") from exc
             groups[(row["filesystem"], row["cache_state"], row["workload"])].append(row)
