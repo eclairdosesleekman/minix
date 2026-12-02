@@ -12,7 +12,7 @@
 #include <stddef.h>
 #include <string.h>
 #endif
-#include <stdint.h>
+#include <sys/stdint.h>
 #include "stand.h"
 #include "minixfs4.h"
 
