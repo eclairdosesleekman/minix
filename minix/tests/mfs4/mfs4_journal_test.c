@@ -23,6 +23,7 @@ struct memory_disk {
 	int fail_write_occurrence;
 	int fail_write_seen;
 	int fail_closed;
+	uint64_t commit_record_reads;
 };
 
 static int
@@ -32,6 +33,8 @@ disk_read(void *cookie, uint64_t block, void *data)
 
 	if (block >= TEST_BLOCKS)
 		return EIO;
+	if (block == MFS4_JOURNAL_COMMIT_BLOCK)
+		disk->commit_record_reads++;
 	memcpy(data, disk->working[block], MFS4_BLOCK_SIZE);
 	return 0;
 }
@@ -351,6 +354,97 @@ test_corrupt_image_rejected_before_home_write(void)
 }
 
 static void
+test_journal_runtime_state_cache(void)
+{
+	struct memory_disk disk;
+	struct mfs4_journal_io io;
+	struct mfs4_journal_tx tx;
+	struct mfs4_journal_counters counters;
+	enum mfs4_journal_runtime_state state;
+	uint64_t reads_after_mount;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.fail_write_block = UINT64_MAX;
+	io = make_io(&disk);
+	state = MFS4_JSTATE_UNKNOWN;
+	assert(mfs4_journal_mount_scan(&io, &state) == 0);
+	assert(state == MFS4_JSTATE_EMPTY);
+	assert(disk.commit_record_reads == 1);
+
+	/*
+	 * Once mount has established EMPTY, transaction begin is a pure
+	 * in-memory state check. Several begins must not reread block 67.
+	 */
+	reads_after_mount = disk.commit_record_reads;
+	mfs4_journal_reset_counters();
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 30, &state) == 0);
+	mfs4_journal_tx_abort(&tx);
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 31, &state) == 0);
+	mfs4_journal_tx_abort(&tx);
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 32, &state) == 0);
+	mfs4_journal_tx_abort(&tx);
+	mfs4_journal_get_counters(&counters);
+	assert(counters.tx_begin_count == 3);
+	assert(counters.tx_begin_cached_count == 3);
+	assert(counters.commit_record_read_count == 0);
+	assert(disk.commit_record_reads == reads_after_mount);
+	assert(mfs4_journal_tx_begin(&tx, &io, 33) == 0);
+	mfs4_journal_tx_abort(&tx);
+	mfs4_journal_get_counters(&counters);
+	assert(counters.commit_record_read_count == 1);
+	assert(disk.commit_record_reads == reads_after_mount + 1);
+
+	/* UNKNOWN/COMMITTED/FAILED_RO all reject the cached fast path. */
+	state = MFS4_JSTATE_UNKNOWN;
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 34, &state) == EIO);
+	state = MFS4_JSTATE_COMMITTED;
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 35, &state) == EBUSY);
+	state = MFS4_JSTATE_FAILED_RO;
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 36, &state) == EROFS);
+}
+
+static void
+test_journal_mount_recovery_state_transitions(void)
+{
+	struct memory_disk disk;
+	struct mfs4_journal_io io;
+	struct mfs4_journal_tx tx;
+	enum mfs4_journal_runtime_state state;
+	uint8_t *image;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.fail_write_block = UINT64_MAX;
+	io = make_io(&disk);
+	state = MFS4_JSTATE_UNKNOWN;
+	assert(mfs4_journal_mount_scan(&io, &state) == 0);
+	assert(state == MFS4_JSTATE_EMPTY);
+
+	/* Leave a B2-committed transaction for the next mount to discover. */
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 37, &state) == 0);
+	assert(mfs4_journal_tx_get_meta(&tx, 73, MFS4_JMETA_DIRECTORY,
+	    &image) == 0);
+	memcpy(image, "restart-replays", 15);
+	disk.fail_flush_at = 3; /* B3 fails after B2 became durable. */
+	assert(mfs4_journal_tx_commit(&tx) == EIO);
+	assert(state == MFS4_JSTATE_FAILED_RO);
+	assert(disk.fail_closed == 1);
+
+	/* A restarted server must discard the volatile state and rescan disk. */
+	simulate_crash(&disk);
+	state = MFS4_JSTATE_UNKNOWN;
+	assert(mfs4_journal_mount_scan(&io, &state) == 0);
+	assert(state == MFS4_JSTATE_COMMITTED);
+	assert(mfs4_journal_mount_replay(&io, &state) == 0);
+	assert(state == MFS4_JSTATE_EMPTY);
+	assert(memcmp(disk.working[73], "restart-replays", 15) == 0);
+
+	/* A new transaction is admitted only after replay's clear flush. */
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 38, &state) == 0);
+	mfs4_journal_tx_abort(&tx);
+	assert(state == MFS4_JSTATE_EMPTY);
+}
+
+static void
 test_write_chunk_and_image_soft_budget(void)
 {
 	assert(mfs4_write_tx_chunk_size(0) == 0);
@@ -425,6 +519,8 @@ main(void)
 	test_commit_record_replays_after_home_write_failure();
 	test_replay_after_home_flush_before_clear();
 	test_corrupt_image_rejected_before_home_write();
+	test_journal_runtime_state_cache();
+	test_journal_mount_recovery_state_transitions();
 	test_write_chunk_and_image_soft_budget();
 	test_dedup_limit_and_ranges();
 	puts("mfs4_journal_test: all tests passed");
