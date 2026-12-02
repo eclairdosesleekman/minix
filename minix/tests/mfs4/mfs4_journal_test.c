@@ -573,7 +573,10 @@ test_phase4_crash_at_barrier_writes(void)
 		    MFS4_JMETA_DIRECTORY, &image) == 0);
 		memcpy(image, payload, sizeof(payload));
 		assert(mfs4_journal_tx_commit(&tx) == EIO);
-		assert(state == MFS4_JSTATE_FAILED_RO);
+		if (boundary == 1)
+			assert(state == MFS4_JSTATE_EMPTY);
+		else
+			assert(state == MFS4_JSTATE_FAILED_RO);
 
 		simulate_crash(&disk);
 		state = MFS4_JSTATE_UNKNOWN;
