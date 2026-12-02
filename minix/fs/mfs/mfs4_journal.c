@@ -8,6 +8,7 @@
  * cleanup before exposing the volume to VFS.
  */
 #include "fs.h"
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioc_disk.h>
 #include <minix/bdev.h>
