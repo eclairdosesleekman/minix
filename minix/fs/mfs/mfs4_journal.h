@@ -11,6 +11,33 @@
 #define MFS4_JOURNAL_COMMIT_MAGIC  "MFS4JCMT"
 #define MFS4_JOURNAL_COMMIT_MARKER 0x4d465334U
 
+/* MFS4 4.1 Phase 2 write transaction limits (software-only; disk format v1). */
+#define MFS4_WRITE_TX_CHUNK_MAX_BYTES (256U * 1024U)
+#define MFS4_TX_SOFT_IMAGE_LIMIT       48U
+/*
+ * A single 4 KiB write step can add at most: one data zone and three
+ * indirect zones, each with a bitmap image, three indirect images, and
+ * the inode-table image (8 unique images total). Keep this below the hard
+ * 64-image journal limit even when the soft threshold is crossed mid-step.
+ */
+#define MFS4_TX_MAX_WRITE_BLOCK_IMAGES 8U
+#if (MFS4_TX_SOFT_IMAGE_LIMIT + MFS4_TX_MAX_WRITE_BLOCK_IMAGES) > MFS4_JOURNAL_MAX_IMAGES
+#error "MFS4 write soft budget leaves insufficient room for one block step"
+#endif
+
+static inline size_t
+mfs4_write_tx_chunk_size(size_t remaining)
+{
+	return remaining > MFS4_WRITE_TX_CHUNK_MAX_BYTES ?
+	    MFS4_WRITE_TX_CHUNK_MAX_BYTES : remaining;
+}
+
+static inline int
+mfs4_tx_image_budget_reached(unsigned int image_count)
+{
+	return image_count >= MFS4_TX_SOFT_IMAGE_LIMIT;
+}
+
 #define MFS4_JMETA_IMAP      1U
 #define MFS4_JMETA_ZMAP      2U
 #define MFS4_JMETA_INODE     3U
@@ -91,6 +118,9 @@ int mfs4_journal_tx_find_meta(struct mfs4_journal_tx *tx,
     uint64_t home_block, const uint8_t **image_out);
 int mfs4_journal_tx_commit(struct mfs4_journal_tx *tx);
 void mfs4_journal_tx_abort(struct mfs4_journal_tx *tx);
+
+/* Current in-memory unique-image count for the active mounted-volume tx. */
+unsigned int mfs4_tx_image_count(void);
 
 /* Replay is idempotent. A valid commit record is never discarded on error. */
 int mfs4_journal_replay(const struct mfs4_journal_io *io);
