@@ -14,6 +14,11 @@ struct memory_disk {
 	uint8_t durable[TEST_BLOCKS][MFS4_BLOCK_SIZE];
 	int flush_count;
 	int fail_flush_at;
+	int fail_flush_persists;
+	int inspect_first_flush;
+	int first_flush_saw_ordered_data;
+	int first_flush_saw_header;
+	int first_flush_saw_image;
 	uint64_t fail_write_block;
 	int fail_write_occurrence;
 	int fail_write_seen;
@@ -54,9 +59,24 @@ disk_flush(void *cookie)
 	struct memory_disk *disk = cookie;
 
 	disk->flush_count++;
+	if (disk->inspect_first_flush && disk->flush_count == 1) {
+		disk->first_flush_saw_ordered_data =
+		    memcmp(disk->working[80], "ordered-data", 12) == 0;
+		disk->first_flush_saw_header =
+		    memcmp(disk->working[MFS4_JOURNAL_HEADER_BLOCK],
+		    MFS4_JOURNAL_HEADER_MAGIC, 8) == 0;
+		disk->first_flush_saw_image =
+		    memcmp(disk->working[MFS4_JOURNAL_IMAGES_START],
+		    "namespace-v1", 12) == 0;
+	}
 	if (disk->fail_flush_at != 0 &&
-	    disk->flush_count == disk->fail_flush_at)
+	    disk->flush_count == disk->fail_flush_at) {
+		/* Model a failed flush whose persistence result is uncertain. */
+		if (disk->fail_flush_persists)
+			memcpy(disk->durable, disk->working,
+			    sizeof(disk->working));
 		return EIO;
+	}
 	memcpy(disk->durable, disk->working, sizeof(disk->working));
 	return 0;
 }
@@ -100,6 +120,11 @@ simulate_crash(struct memory_disk *disk)
 	memcpy(disk->working, disk->durable, sizeof(disk->working));
 	disk->flush_count = 0;
 	disk->fail_flush_at = 0;
+	disk->fail_flush_persists = 0;
+	disk->inspect_first_flush = 0;
+	disk->first_flush_saw_ordered_data = 0;
+	disk->first_flush_saw_header = 0;
+	disk->first_flush_saw_image = 0;
 	disk->fail_write_block = UINT64_MAX;
 	disk->fail_write_occurrence = 0;
 	disk->fail_write_seen = 0;
@@ -117,6 +142,8 @@ test_committed_transaction(void)
 
 	memset(&disk, 0, sizeof(disk));
 	disk.fail_write_block = UINT64_MAX;
+	memcpy(disk.working[80], "ordered-data", 12);
+	disk.inspect_first_flush = 1;
 	io = make_io(&disk);
 	assert(mfs4_journal_tx_begin(&tx, &io, 9) == 0);
 	assert(mfs4_journal_tx_get_meta(&tx, 73, MFS4_JMETA_DIRECTORY,
@@ -124,10 +151,14 @@ test_committed_transaction(void)
 	memcpy(image, "namespace-v1", 12);
 	assert(mfs4_journal_tx_commit(&tx) == 0);
 	assert(memcmp(disk.durable[73], "namespace-v1", 12) == 0);
+	assert(memcmp(disk.durable[80], "ordered-data", 12) == 0);
+	assert(disk.first_flush_saw_ordered_data);
+	assert(disk.first_flush_saw_header);
+	assert(disk.first_flush_saw_image);
 	assert(mfs4_journal_pending(&io) == 0);
 	assert(mfs4_journal_replay(&io) == 0);
-	/* The single-transaction protocol has 5 durability barriers. */
-	assert(disk.flush_count == 5);
+	/* B1 (data + journal), B2 (commit), B3 (home), B4 (clear). */
+	assert(disk.flush_count == 4);
 	for (i = 0; i < MFS4_BLOCK_SIZE; i++) {
 		if (i >= 12)
 			assert(disk.durable[73][i] == 0);
@@ -149,13 +180,95 @@ test_uncommitted_images_are_ignored(void)
 	assert(mfs4_journal_tx_get_meta(&tx, 74, MFS4_JMETA_INDIRECT,
 	    &image) == 0);
 	memcpy(image, "must-not-reach-home", 19);
-	/* Header/images flush fails, before the commit record is written. */
-	disk.fail_flush_at = 2;
+	/* Combined data + Header/Image barrier fails before the commit record. */
+	disk.fail_flush_at = 1;
 	assert(mfs4_journal_tx_commit(&tx) == EIO);
 	assert(disk.fail_closed == 0);
 	simulate_crash(&disk);
 	assert(mfs4_journal_replay(&io) == 0);
 	assert(memcmp(disk.working[74], "must-not-reach-home", 19) != 0);
+	assert(mfs4_journal_pending(&io) == 0);
+}
+
+/*
+ * B2 is an uncertain commit point: an error can be reported even when the
+ * commit record reached stable media. Recovery must decide from disk state.
+ */
+static void
+test_commit_barrier_failure_may_have_persisted(void)
+{
+	struct memory_disk disk;
+	struct mfs4_journal_io io;
+	struct mfs4_journal_tx tx;
+	uint8_t *image;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.fail_write_block = UINT64_MAX;
+	disk.fail_flush_at = 2;
+	disk.fail_flush_persists = 1;
+	io = make_io(&disk);
+	assert(mfs4_journal_tx_begin(&tx, &io, 15) == 0);
+	assert(mfs4_journal_tx_get_meta(&tx, 77, MFS4_JMETA_DIRECTORY,
+	    &image) == 0);
+	memcpy(image, "b2-may-be-durable", 17);
+	assert(mfs4_journal_tx_commit(&tx) == EIO);
+	assert(disk.fail_closed == 1);
+	simulate_crash(&disk);
+	assert(mfs4_journal_pending(&io) == 1);
+	assert(mfs4_journal_replay(&io) == 0);
+	assert(memcmp(disk.working[77], "b2-may-be-durable", 17) == 0);
+	assert(mfs4_journal_pending(&io) == 0);
+}
+
+/* A failed B3 must leave the committed record available for redo replay. */
+static void
+test_home_flush_failure_replays(void)
+{
+	struct memory_disk disk;
+	struct mfs4_journal_io io;
+	struct mfs4_journal_tx tx;
+	uint8_t *image;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.fail_write_block = UINT64_MAX;
+	disk.fail_flush_at = 3;
+	io = make_io(&disk);
+	assert(mfs4_journal_tx_begin(&tx, &io, 16) == 0);
+	assert(mfs4_journal_tx_get_meta(&tx, 78, MFS4_JMETA_DIRECTORY,
+	    &image) == 0);
+	memcpy(image, "b3-must-replay", 14);
+	assert(mfs4_journal_tx_commit(&tx) == EIO);
+	assert(disk.fail_closed == 1);
+	simulate_crash(&disk);
+	assert(mfs4_journal_pending(&io) == 1);
+	assert(mfs4_journal_replay(&io) == 0);
+	assert(memcmp(disk.working[78], "b3-must-replay", 14) == 0);
+	assert(mfs4_journal_pending(&io) == 0);
+}
+
+/* A failed B4 must not be treated as an empty journal. */
+static void
+test_clear_flush_failure_replays(void)
+{
+	struct memory_disk disk;
+	struct mfs4_journal_io io;
+	struct mfs4_journal_tx tx;
+	uint8_t *image;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.fail_write_block = UINT64_MAX;
+	disk.fail_flush_at = 4;
+	io = make_io(&disk);
+	assert(mfs4_journal_tx_begin(&tx, &io, 17) == 0);
+	assert(mfs4_journal_tx_get_meta(&tx, 79, MFS4_JMETA_DIRECTORY,
+	    &image) == 0);
+	memcpy(image, "b4-clear-not-durable", 20);
+	assert(mfs4_journal_tx_commit(&tx) == EIO);
+	assert(disk.fail_closed == 1);
+	simulate_crash(&disk);
+	assert(mfs4_journal_pending(&io) == 1);
+	assert(mfs4_journal_replay(&io) == 0);
+	assert(memcmp(disk.working[79], "b4-clear-not-durable", 20) == 0);
 	assert(mfs4_journal_pending(&io) == 0);
 }
 
@@ -273,6 +386,9 @@ main(void)
 {
 	test_committed_transaction();
 	test_uncommitted_images_are_ignored();
+	test_commit_barrier_failure_may_have_persisted();
+	test_home_flush_failure_replays();
+	test_clear_flush_failure_replays();
 	test_commit_record_replays_after_home_write_failure();
 	test_replay_after_home_flush_before_clear();
 	test_corrupt_image_rejected_before_home_write();
