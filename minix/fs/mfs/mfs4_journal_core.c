@@ -9,6 +9,7 @@
 #include "mfs4_journal.h"
 
 static struct mfs4_journal_counters journal_counters;
+static uint64_t journal_last_commit_flush_count;
 
 void
 mfs4_journal_get_counters(struct mfs4_journal_counters *out)
@@ -21,6 +22,7 @@ void
 mfs4_journal_reset_counters(void)
 {
 	memset(&journal_counters, 0, sizeof(journal_counters));
+	journal_last_commit_flush_count = 0;
 }
 
 void
@@ -53,6 +55,9 @@ mfs4_journal_note_write_chunk(size_t bytes)
 	journal_counters.write_chunk_count++;
 	journal_counters.write_chunk_bytes += bytes;
 	journal_counters.write_chunk_histogram[bucket]++;
+	journal_counters.write_chunk_barrier_count +=
+	    journal_last_commit_flush_count;
+	journal_last_commit_flush_count = 0;
 }
 
 void
@@ -492,6 +497,7 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	runtime_state = tx->runtime_state;
 	journal_counters.tx_commit_count++;
 	journal_counters.image_count_histogram[tx->count]++;
+	journal_last_commit_flush_count = 0;
 	if (tx->count == 0) {
 		journal_counters.tx_commit_success_count++;
 		mfs4_journal_tx_finish(tx);
@@ -568,8 +574,7 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	    MFS4_JOURNAL_COMMIT_BLOCK, block)) != 0)
 		goto uncertain_fail;
 	journal_counters.barrier_flush_count[1]++;
-	journal_counters.barrier_flush_count[2]++;
-	journal_counters.barrier_flush_count[3]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
@@ -583,6 +588,8 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 		    tx->images[i].home_block, tx->images[i].data)) != 0)
 			goto uncertain_fail;
 	}
+	journal_counters.barrier_flush_count[2]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
@@ -590,6 +597,8 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	if ((err = journal_write_block(io,
 	    MFS4_JOURNAL_COMMIT_BLOCK, block)) != 0)
 		goto uncertain_fail;
+	journal_counters.barrier_flush_count[3]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto uncertain_fail;
 
@@ -597,6 +606,7 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	if (runtime_state != NULL)
 		*runtime_state = MFS4_JSTATE_EMPTY;
 	journal_counters.tx_commit_success_count++;
+	journal_counters.tx_commit_barrier_success_count++;
 	mfs4_journal_tx_finish(tx);
 	return 0;
 
