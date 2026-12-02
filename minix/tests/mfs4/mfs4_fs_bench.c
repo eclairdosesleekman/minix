@@ -458,10 +458,11 @@ main(int argc, char **argv)
 	uint64_t iterations = 200, sequential_mib = 64;
 	struct stat st;
 	int n;
+	const char *only_workload = "all";
 
-	if (argc < 3 || argc > 7) {
+	if (argc < 3 || argc > 8) {
 		fprintf(stderr,
-		    "usage: %s mountpoint label [iterations [sequential-MiB [initial|warm [run-number]]]]\n",
+		    "usage: %s mountpoint label [iterations [sequential-MiB [initial|warm [run-number [all|1m_write]]]]]\n",
 		    argv[0]);
 		return 2;
 	}
@@ -490,6 +491,19 @@ main(int argc, char **argv)
 		fprintf(stderr, "invalid run number: %s\n", argv[6]);
 		return 2;
 	}
+	if (argc >= 8) {
+		only_workload = argv[7];
+		if (strcmp(only_workload, "all") != 0 &&
+		    strcmp(only_workload, "1m_write") != 0) {
+			fprintf(stderr, "workload must be all or 1m_write\n");
+			return 2;
+		}
+		if (strcmp(only_workload, "1m_write") == 0 &&
+		    sequential_mib != 1) {
+			fprintf(stderr, "1m_write mode requires sequential-MiB=1\n");
+			return 2;
+		}
+	}
 	if (stat(argv[1], &st) != 0 || !S_ISDIR(st.st_mode)) {
 		perror(argv[1]);
 		return 1;
@@ -507,7 +521,14 @@ main(int argc, char **argv)
 	label = argv[2];
 	puts("filesystem,cache_state,run,workload,operations,bytes,elapsed_us,ops_per_sec,mib_per_sec");
 
-	if (bench_create_unlink(dir, label, iterations) != 0 ||
+	if (strcmp(only_workload, "1m_write") == 0) {
+		/* One write(2) request of exactly 1 MiB, isolated for flush counters. */
+		if (bench_sequential_write(dir, label, 1) != 0) {
+			perror("mfs4_fs_bench 1m_write");
+			cleanup(dir);
+			return 1;
+		}
+	} else if (bench_create_unlink(dir, label, iterations) != 0 ||
 	    bench_rename(dir, label, iterations) != 0 ||
 	    bench_small_write(dir, label, iterations) != 0 ||
 	    bench_sequential_write(dir, label, sequential_mib) != 0 ||
