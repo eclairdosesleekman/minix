@@ -548,6 +548,7 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 			goto precommit_fail;
 	}
 	journal_counters.barrier_flush_count[0]++;
+	journal_last_commit_flush_count++;
 	if ((err = io->flush(io->cookie)) != 0)
 		goto precommit_fail;
 
