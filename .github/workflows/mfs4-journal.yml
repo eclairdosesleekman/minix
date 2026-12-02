@@ -13,6 +13,8 @@ on:
       - "minix/include/minix/mfs4_disk.h"
       - "minix/include/minix/posix_acl.h"
       - "minix/tests/mfs4/**"
+      - "minix/drivers/storage/virtio_blk/**"
+      - "minix/drivers/storage/ahci/**"
   push:
     branches:
       - master
@@ -26,11 +28,15 @@ on:
       - "minix/include/minix/mfs4_disk.h"
       - "minix/include/minix/posix_acl.h"
       - "minix/tests/mfs4/**"
+      - "minix/drivers/storage/virtio_blk/**"
+      - "minix/drivers/storage/ahci/**"
 
 jobs:
   journal-host-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build and run MFS4 journal and fsck tests
+      - name: Build and run MFS4 host tests and Phase 4 guest exerciser
         run: make -C minix/tests/mfs4 clean test
+      - name: Check LMFS and block-driver flush contract
+        run: python3 minix/tests/mfs4/check_phase4_device_flush.py

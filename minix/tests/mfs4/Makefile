@@ -3,11 +3,12 @@ CFLAGS?=-O2
 CFLAGS+=-std=c99 -Wall -Wextra -Werror -I../../include -I../../fs/mfs
 
 TESTS=mfs4_journal_test mfs4_orphan_test mfs4_xattr_test mfs4_acl_test mfs4_fsck_test
+GUEST_TESTS=mfs4_phase4_fs_test
 JOURNAL_CORE=../../fs/mfs/mfs4_journal_core.c
 ORPHAN_CORE=../../fs/mfs/mfs4_orphan_core.c
 XATTR_CORE=../../fs/mfs/mfs4_xattr_core.c
 
-all: ${TESTS}
+all: ${TESTS} ${GUEST_TESTS}
 
 mfs4_journal_test: mfs4_journal_test.c ${JOURNAL_CORE} ../../fs/mfs/mfs4_journal.h
 	${CC} ${CFLAGS} -o $@ mfs4_journal_test.c ${JOURNAL_CORE}
@@ -27,7 +28,11 @@ mfs4_fsck_test: mfs4_fsck_test.c ../../fs/mfs/mfs4_fsck_core.c ../../fs/mfs/mfs4
 mfs4_fs_bench: mfs4_fs_bench.c
 	${CC} ${CFLAGS} -o $@ mfs4_fs_bench.c
 
-test: ${TESTS} mfs4_fs_bench
+# Built by host CI; run this executable inside MINIX on mounted test volumes.
+mfs4_phase4_fs_test: mfs4_phase4_fs_test.c
+	${CC} ${CFLAGS} -o $@ mfs4_phase4_fs_test.c
+
+test: ${TESTS} ${GUEST_TESTS} mfs4_fs_bench
 	./mfs4_journal_test
 	./mfs4_orphan_test
 	./mfs4_xattr_test
@@ -35,6 +40,6 @@ test: ${TESTS} mfs4_fs_bench
 	./mfs4_fsck_test
 
 clean:
-	rm -f ${TESTS} mfs4_fs_bench
+	rm -f ${TESTS} ${GUEST_TESTS} mfs4_fs_bench
 
 .PHONY: all test clean
