@@ -42,12 +42,12 @@ while [ "$#" -gt 0 ]; do
 '*) echo "invalid filesystem label: $label" >&2; exit 2 ;; esac
 
 	run=1
-	"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" initial "$run" > "$tmp"
+	"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" initial "$run" "$workload" > "$tmp"
 	sed -n '2,$p' "$tmp" >> "$output"
 
 	run=2
 	while [ "$run" -le "$((warm_runs + 1))" ]; do
-		"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" warm "$run" > "$tmp"
+		"$bench" "$mountpoint" "$label" "$iterations" "$sequential_mib" warm "$run" "$workload" > "$tmp"
 		sed -n '2,$p' "$tmp" >> "$output"
 		run=$((run + 1))
 	done
