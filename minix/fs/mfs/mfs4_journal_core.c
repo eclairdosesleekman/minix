@@ -342,12 +342,12 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	}
 
 	/*
-	 * Ordered data must be stable before any metadata image can become
-	 * committed. Callers must not dirty home metadata buffers during a tx.
+	 * Stage the journal Header/Images before B1. The I/O adapter's flush
+	 * contract must drain both prior ordered data writes and these journal
+	 * writes for this volume before flushing the device's volatile cache.
+	 * Do not issue the Commit Record until this combined barrier succeeds.
+	 * Callers must not dirty home metadata buffers during a tx.
 	 */
-	if ((err = io->flush(io->cookie)) != 0)
-		goto precommit_fail;
-
 	memset(block, 0, sizeof(block));
 	memcpy(block, MFS4_JOURNAL_HEADER_MAGIC, 8);
 	mfs4_put_le32(block + MFS4_JH_VERSION, MFS4_JOURNAL_VERSION);

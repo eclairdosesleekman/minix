@@ -76,7 +76,11 @@ mfs4_jio_flush(void *cookie)
 	if (sp->s_dev == NO_DEV)
 		return EINVAL;
 
-	/* First drain LMFS buffers and propagate asynchronous write errors. */
+	/*
+	 * File data and journal blocks are both buffered by LMFS for s_dev.
+	 * Drain the entire device queue before asking the driver to flush its
+	 * volatile cache; both parts of the combined B1 barrier are mandatory.
+	 */
 	if ((r = lmfs_flushdev_err(sp->s_dev)) != OK)
 		return r;
 
