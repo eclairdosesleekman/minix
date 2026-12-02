@@ -16,7 +16,10 @@ INSTALL_TIMING_LOG=$(env | sed -n 's/^MFS4_INSTALL_TIMING=//p')
 INSTALL_TIMING_LABEL=$(env | sed -n 's/^MFS4_INSTALL_LABEL=//p')
 INSTALL_TREE_STATS=$(env | sed -n 's/^MFS4_INSTALL_TREE_STATS=//p')
 INSTALL_TIMING_ENABLED=no
+INSTALL_TIMING_REQUESTED=no
 INSTALL_TOTAL_START=0
+INSTALL_PARTITION_START=0
+INSTALL_PARTITION_END=0
 DISK=c0d0
 ESP=/dev/$DISK"p0"
 ROOT=/dev/$DISK"p1"
@@ -36,18 +39,31 @@ MOUNTED_HOME=no
 fail() { echo "minix-install: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"; }
 
+if [ -n "$INSTALL_TIMING_LOG" ]; then
+	need date
+	INSTALL_TIMING_REQUESTED=yes
+fi
+if [ -n "$INSTALL_TREE_STATS" ] && [ -z "$INSTALL_TIMING_LOG" ]; then
+	fail "MFS4_INSTALL_TREE_STATS requires MFS4_INSTALL_TIMING"
+fi
+
 install_timer_now() {
 	date +%s
 }
 
-install_timer_record() {
+install_timer_record_range() {
 	[ "$INSTALL_TIMING_ENABLED" = yes ] || return 0
 	timing_phase=$1
 	timing_start=$2
-	timing_end=$(install_timer_now)
+	timing_end=$3
 	printf '%s,%s,%s,%s,%s\n' "$INSTALL_TIMING_LABEL" "$timing_phase" \
 	    "$timing_start" "$timing_end" "$((timing_end - timing_start))" \
 	    >> "$INSTALL_TIMING_LOG"
+}
+
+install_timer_record() {
+	timing_end=$(install_timer_now)
+	install_timer_record_range "$1" "$2" "$timing_end"
 }
 
 select_mfs_version() {
@@ -234,9 +250,8 @@ if [ "$MODE" = automatic ]; then
 	printf "To continue, type ERASE %s: " "$DISK"
 	read CONFIRM || fail "installation cancelled"
 	[ "$CONFIRM" = "ERASE $DISK" ] || fail "confirmation did not match; disk unchanged"
-	if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
-		partition_start=$(install_timer_now)
-		INSTALL_TOTAL_START=$partition_start
+	if [ "$INSTALL_TIMING_REQUESTED" = yes ]; then
+		INSTALL_PARTITION_START=$(install_timer_now)
 	fi
 	gpt create -f "$DISKDEV" || fail "could not create GPT"
 	gpt add -a 1m -i 1 -s "$EFI_MB"m -t efi -l "EFI system" "$DISKDEV" || fail "could not create ESP"
@@ -248,8 +263,8 @@ if [ "$MODE" = automatic ]; then
 		gpt add -a 1m -i 3 -t mfs -l "MINIX usr" "$DISKDEV" || fail "could not create /usr"
 	fi
 	gpt set -a bootme -i 2 "$DISKDEV" || fail "could not mark root bootable"
-	if [ "$INSTALL_TIMING_ENABLED" = yes ]; then
-		install_timer_record partition "$partition_start"
+	if [ "$INSTALL_TIMING_REQUESTED" = yes ]; then
+		INSTALL_PARTITION_END=$(install_timer_now)
 	fi
 else
 	echo
@@ -330,8 +345,7 @@ fi
 need mkfs.mfs
 need dd
 need pax
-if [ -n "$INSTALL_TIMING_LOG" ]; then
-	need date
+if [ "$INSTALL_TIMING_REQUESTED" = yes ]; then
 	[ -n "$INSTALL_TIMING_LABEL" ] || INSTALL_TIMING_LABEL=MFS$MFS_VERSION
 	case "$INSTALL_TIMING_LABEL" in *,*|*'
 '*) fail "MFS4_INSTALL_LABEL must not contain commas or newlines" ;; esac
@@ -339,7 +353,10 @@ if [ -n "$INSTALL_TIMING_LOG" ]; then
 		printf 'filesystem,phase,start_epoch,end_epoch,elapsed_s\n' > "$INSTALL_TIMING_LOG"
 	fi
 	INSTALL_TIMING_ENABLED=yes
-	if [ "$INSTALL_TOTAL_START" -eq 0 ]; then
+	if [ "$INSTALL_PARTITION_START" -gt 0 ]; then
+		install_timer_record_range partition "$INSTALL_PARTITION_START" "$INSTALL_PARTITION_END"
+		INSTALL_TOTAL_START=$INSTALL_PARTITION_START
+	else
 		INSTALL_TOTAL_START=$(install_timer_now)
 	fi
 fi
