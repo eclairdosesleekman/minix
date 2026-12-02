@@ -22,6 +22,8 @@ static struct mfs4_journal_io journal_io;
 static struct mfs4_journal_tx journal_tx;
 static int journal_bound;
 static int journal_open_readonly;
+static enum mfs4_journal_runtime_state journal_state =
+    MFS4_JSTATE_UNKNOWN;
 static uint64_t journal_sequence = 1;
 static int64_t journal_block_delta;
 struct mfs4_journal_inode_ref {
@@ -120,6 +122,8 @@ mfs4_journal_bind(struct super_block *sp)
 	journal_io.write_block = mfs4_jio_write;
 	journal_io.flush = mfs4_jio_flush;
 	journal_io.fail_closed = mfs4_jio_fail_closed;
+	/* Volatile state is never trusted across mount or server restart. */
+	journal_state = MFS4_JSTATE_UNKNOWN;
 	journal_bound = 1;
 }
 
@@ -192,7 +196,7 @@ mfs4_journal_set_clean(int clean)
 int
 mfs4_journal_mount(struct super_block *sp, int readonly)
 {
-	int pending, r;
+	int r;
 	uint32_t state_flags, orphan_head;
 
 	if (sp == NULL || sp->s_version != V4)
@@ -200,17 +204,22 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 
 	journal_open_readonly = readonly != 0;
 	mfs4_journal_bind(sp);
-	pending = mfs4_journal_pending(&journal_io);
-	if (pending < 0)
-		return pending;
+	/* Mount is the only path that changes UNKNOWN into EMPTY/COMMITTED. */
+	if ((r = mfs4_journal_mount_scan(&journal_io, &journal_state)) != OK) {
+		journal_state = MFS4_JSTATE_FAILED_RO;
+		superblock.s_rd_only = 1;
+		return r;
+	}
 
 	if (readonly) {
 		/* A read-only server has no committed-image shadow overlay. */
-		if (pending)
+		if (journal_state != MFS4_JSTATE_EMPTY)
 			return EROFS;
 		if ((r = mfs4_journal_validate_state(sp, &state_flags,
-		    &orphan_head)) != OK)
+		    &orphan_head)) != OK) {
+			journal_state = MFS4_JSTATE_FAILED_RO;
 			return r;
+		}
 		if (!(state_flags & MFS4_STATE_CLEAN) || orphan_head != 0)
 			return EROFS;
 		return OK;
@@ -225,15 +234,24 @@ mfs4_journal_mount(struct super_block *sp, int readonly)
 		return EOPNOTSUPP;
 
 	/* Fail closed when the device cannot promise durable journal barriers. */
-	if ((r = mfs4_jio_flush(sp)) != OK)
+	if ((r = mfs4_jio_flush(sp)) != OK) {
+		journal_state = MFS4_JSTATE_FAILED_RO;
+		superblock.s_rd_only = 1;
 		return r;
+	}
 
-	/* Replay committed images before reading journaled state metadata. */
-	if ((r = mfs4_journal_replay(&journal_io)) != OK)
+	/* Only a mount-time COMMITTED state may trigger journal replay. */
+	if (journal_state == MFS4_JSTATE_COMMITTED &&
+	    (r = mfs4_journal_mount_replay(&journal_io, &journal_state)) != OK) {
+		superblock.s_rd_only = 1;
 		return r;
+	}
 	if ((r = mfs4_journal_validate_state(sp, &state_flags,
-	    &orphan_head)) != OK)
+	    &orphan_head)) != OK) {
+		journal_state = MFS4_JSTATE_FAILED_RO;
+		superblock.s_rd_only = 1;
 		return r;
+	}
 
 	/*
 	 * Orphan recovery may free blocks before fs_mount() reaches its usual
@@ -291,15 +309,19 @@ mfs4_tx_begin(void)
 
 	if (!journal_bound)
 		return EINVAL;
-	if (superblock.s_rd_only)
+	if (superblock.s_rd_only || journal_state == MFS4_JSTATE_FAILED_RO)
 		return EROFS;
 	if (journal_tx.active)
 		return EBUSY;
+	if (journal_state != MFS4_JSTATE_EMPTY) {
+		/* UNKNOWN requires a mount scan; COMMITTED requires replay. */
+		return journal_state == MFS4_JSTATE_COMMITTED ? EBUSY : EIO;
+	}
 
 	journal_block_delta = 0;
 	journal_inode_count = 0;
-	r = mfs4_journal_tx_begin(&journal_tx, &journal_io,
-	    journal_sequence++);
+	r = mfs4_journal_tx_begin_cached(&journal_tx, &journal_io,
+	    journal_sequence++, &journal_state);
 	return r;
 }
 
@@ -403,6 +425,7 @@ mfs4_tx_commit(void)
 		return EINVAL;
 	r = mfs4_journal_tx_commit(&journal_tx);
 	if (r != OK) {
+		journal_state = MFS4_JSTATE_FAILED_RO;
 		/*
 		 * The journal core sets s_rd_only through fail_closed only when the
 		 * commit point may have been reached. Before that point, home inode
@@ -432,6 +455,12 @@ mfs4_tx_commit(void)
 		}
 		journal_inode_count = 0;
 	}
+	if (journal_state != MFS4_JSTATE_EMPTY) {
+		journal_state = MFS4_JSTATE_FAILED_RO;
+		superblock.s_rd_only = 1;
+		journal_block_delta = 0;
+		return EIO;
+	}
 	if (journal_block_delta != 0) {
 		if (journal_block_delta > 0)
 			used_zones += (zone_t)journal_block_delta;
@@ -439,6 +468,7 @@ mfs4_tx_commit(void)
 			used_zones -= (zone_t)-journal_block_delta;
 		else {
 			superblock.s_rd_only = 1;
+			journal_state = MFS4_JSTATE_FAILED_RO;
 			journal_block_delta = 0;
 			return EIO;
 		}
@@ -456,8 +486,10 @@ mfs4_tx_abort(void)
 	mfs4_journal_tx_abort(&journal_tx);
 	journal_block_delta = 0;
 	r = mfs4_restore_inode_refs();
-	if (r != OK)
+	if (r != OK) {
 		superblock.s_rd_only = 1;
+		journal_state = MFS4_JSTATE_FAILED_RO;
+	}
 }
 
 int
@@ -480,6 +512,8 @@ mfs4_journal_unmount(void)
 
 	if (superblock.s_version != V4 || superblock.s_rd_only)
 		return EINVAL;
+	if (journal_state != MFS4_JSTATE_EMPTY)
+		return EIO;
 	if ((r = mfs4_orphan_check_empty()) != OK)
 		return r;
 	if ((r = mfs4_journal_sync()) != OK)
