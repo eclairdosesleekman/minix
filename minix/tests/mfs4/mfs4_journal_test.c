@@ -23,7 +23,10 @@ struct memory_disk {
 	int fail_write_occurrence;
 	int fail_write_seen;
 	int fail_closed;
+	int fail_commit_record_read;
 	uint64_t commit_record_reads;
+	enum mfs4_journal_runtime_state *state_observer;
+	enum mfs4_journal_runtime_state state_at_flush[4];
 };
 
 static int
@@ -33,8 +36,11 @@ disk_read(void *cookie, uint64_t block, void *data)
 
 	if (block >= TEST_BLOCKS)
 		return EIO;
-	if (block == MFS4_JOURNAL_COMMIT_BLOCK)
+	if (block == MFS4_JOURNAL_COMMIT_BLOCK) {
 		disk->commit_record_reads++;
+		if (disk->fail_commit_record_read)
+			return EIO;
+	}
 	memcpy(data, disk->working[block], MFS4_BLOCK_SIZE);
 	return 0;
 }
@@ -62,6 +68,9 @@ disk_flush(void *cookie)
 	struct memory_disk *disk = cookie;
 
 	disk->flush_count++;
+	if (disk->state_observer != NULL && disk->flush_count <= 4)
+		disk->state_at_flush[disk->flush_count - 1] =
+		    *disk->state_observer;
 	if (disk->inspect_first_flush && disk->flush_count == 1) {
 		disk->first_flush_saw_ordered_data =
 		    memcmp(disk->working[80], "ordered-data", 12) == 0;
@@ -128,6 +137,9 @@ simulate_crash(struct memory_disk *disk)
 	disk->first_flush_saw_ordered_data = 0;
 	disk->first_flush_saw_header = 0;
 	disk->first_flush_saw_image = 0;
+	disk->state_observer = NULL;
+	memset(disk->state_at_flush, 0, sizeof(disk->state_at_flush));
+	disk->fail_commit_record_read = 0;
 	disk->fail_write_block = UINT64_MAX;
 	disk->fail_write_occurrence = 0;
 	disk->fail_write_seen = 0;
@@ -142,13 +154,16 @@ test_committed_transaction(void)
 	struct mfs4_journal_tx tx;
 	uint8_t *image;
 	uint32_t i;
+	enum mfs4_journal_runtime_state state;
 
 	memset(&disk, 0, sizeof(disk));
 	disk.fail_write_block = UINT64_MAX;
 	memcpy(disk.working[80], "ordered-data", 12);
 	disk.inspect_first_flush = 1;
+	state = MFS4_JSTATE_EMPTY;
+	disk.state_observer = &state;
 	io = make_io(&disk);
-	assert(mfs4_journal_tx_begin(&tx, &io, 9) == 0);
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 9, &state) == 0);
 	assert(mfs4_journal_tx_get_meta(&tx, 73, MFS4_JMETA_DIRECTORY,
 	    &image) == 0);
 	memcpy(image, "namespace-v1", 12);
@@ -160,6 +175,12 @@ test_committed_transaction(void)
 	assert(disk.first_flush_saw_image);
 	assert(mfs4_journal_pending(&io) == 0);
 	assert(mfs4_journal_replay(&io) == 0);
+	/* State stays EMPTY through B2 submission, then COMMITTED through B4. */
+	assert(disk.state_at_flush[0] == MFS4_JSTATE_EMPTY);
+	assert(disk.state_at_flush[1] == MFS4_JSTATE_EMPTY);
+	assert(disk.state_at_flush[2] == MFS4_JSTATE_COMMITTED);
+	assert(disk.state_at_flush[3] == MFS4_JSTATE_COMMITTED);
+	assert(state == MFS4_JSTATE_EMPTY);
 	/* B1 (data + journal), B2 (commit), B3 (home), B4 (clear). */
 	assert(disk.flush_count == 4);
 	for (i = 0; i < MFS4_BLOCK_SIZE; i++) {
@@ -174,18 +195,21 @@ test_uncommitted_images_are_ignored(void)
 	struct memory_disk disk;
 	struct mfs4_journal_io io;
 	struct mfs4_journal_tx tx;
+	enum mfs4_journal_runtime_state state;
 	uint8_t *image;
 
 	memset(&disk, 0, sizeof(disk));
 	disk.fail_write_block = UINT64_MAX;
+	state = MFS4_JSTATE_EMPTY;
 	io = make_io(&disk);
-	assert(mfs4_journal_tx_begin(&tx, &io, 10) == 0);
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 10, &state) == 0);
 	assert(mfs4_journal_tx_get_meta(&tx, 74, MFS4_JMETA_INDIRECT,
 	    &image) == 0);
 	memcpy(image, "must-not-reach-home", 19);
 	/* Combined data + Header/Image barrier fails before the commit record. */
 	disk.fail_flush_at = 1;
 	assert(mfs4_journal_tx_commit(&tx) == EIO);
+	assert(state == MFS4_JSTATE_EMPTY);
 	assert(disk.fail_closed == 0);
 	simulate_crash(&disk);
 	assert(mfs4_journal_replay(&io) == 0);
@@ -203,18 +227,21 @@ test_commit_barrier_failure_may_have_persisted(void)
 	struct memory_disk disk;
 	struct mfs4_journal_io io;
 	struct mfs4_journal_tx tx;
+	enum mfs4_journal_runtime_state state;
 	uint8_t *image;
 
 	memset(&disk, 0, sizeof(disk));
 	disk.fail_write_block = UINT64_MAX;
 	disk.fail_flush_at = 2;
 	disk.fail_flush_persists = 1;
+	state = MFS4_JSTATE_EMPTY;
 	io = make_io(&disk);
-	assert(mfs4_journal_tx_begin(&tx, &io, 15) == 0);
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 15, &state) == 0);
 	assert(mfs4_journal_tx_get_meta(&tx, 77, MFS4_JMETA_DIRECTORY,
 	    &image) == 0);
 	memcpy(image, "b2-may-be-durable", 17);
 	assert(mfs4_journal_tx_commit(&tx) == EIO);
+	assert(state == MFS4_JSTATE_FAILED_RO);
 	assert(disk.fail_closed == 1);
 	simulate_crash(&disk);
 	assert(mfs4_journal_pending(&io) == 1);
@@ -256,17 +283,20 @@ test_clear_flush_failure_replays(void)
 	struct memory_disk disk;
 	struct mfs4_journal_io io;
 	struct mfs4_journal_tx tx;
+	enum mfs4_journal_runtime_state state;
 	uint8_t *image;
 
 	memset(&disk, 0, sizeof(disk));
 	disk.fail_write_block = UINT64_MAX;
 	disk.fail_flush_at = 4;
+	state = MFS4_JSTATE_EMPTY;
 	io = make_io(&disk);
-	assert(mfs4_journal_tx_begin(&tx, &io, 17) == 0);
+	assert(mfs4_journal_tx_begin_cached(&tx, &io, 17, &state) == 0);
 	assert(mfs4_journal_tx_get_meta(&tx, 79, MFS4_JMETA_DIRECTORY,
 	    &image) == 0);
 	memcpy(image, "b4-clear-not-durable", 20);
 	assert(mfs4_journal_tx_commit(&tx) == EIO);
+	assert(state == MFS4_JSTATE_FAILED_RO);
 	assert(disk.fail_closed == 1);
 	simulate_crash(&disk);
 	assert(mfs4_journal_pending(&io) == 1);
@@ -404,6 +434,22 @@ test_journal_runtime_state_cache(void)
 }
 
 static void
+test_journal_mount_scan_error_fails_closed(void)
+{
+	struct memory_disk disk;
+	struct mfs4_journal_io io;
+	enum mfs4_journal_runtime_state state;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.fail_write_block = UINT64_MAX;
+	disk.fail_commit_record_read = 1;
+	io = make_io(&disk);
+	state = MFS4_JSTATE_UNKNOWN;
+	assert(mfs4_journal_mount_scan(&io, &state) == EIO);
+	assert(state == MFS4_JSTATE_FAILED_RO);
+}
+
+static void
 test_journal_mount_recovery_state_transitions(void)
 {
 	struct memory_disk disk;
@@ -520,6 +566,7 @@ main(void)
 	test_replay_after_home_flush_before_clear();
 	test_corrupt_image_rejected_before_home_write();
 	test_journal_runtime_state_cache();
+	test_journal_mount_scan_error_fails_closed();
 	test_journal_mount_recovery_state_transitions();
 	test_write_chunk_and_image_soft_budget();
 	test_dedup_limit_and_ranges();
