@@ -342,9 +342,9 @@ mfs4_journal_tx_commit(struct mfs4_journal_tx *tx)
 	}
 
 	/*
-	 * Stage the journal Header/Images before B1. The caller's ordered data
-	 * writes and these journal writes share this volume's LMFS buffer cache;
-	 * io->flush drains that cache and then the device's volatile write cache.
+	 * Stage the journal Header/Images before B1. The I/O adapter's flush
+	 * contract must drain both prior ordered data writes and these journal
+	 * writes for this volume before flushing the device's volatile cache.
 	 * Do not issue the Commit Record until this combined barrier succeeds.
 	 * Callers must not dirty home metadata buffers during a tx.
 	 */
