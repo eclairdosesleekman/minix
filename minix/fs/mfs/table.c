@@ -97,6 +97,7 @@ mfs4_write_request(ino_t ino_nr, struct fsdriver_data *data, size_t bytes,
 		}
 		if ((r = mfs4_tx_commit()) != OK)
 			return committed != 0 ? (ssize_t)committed : -r;
+		mfs4_journal_note_write_chunk((size_t)result);
 
 		/*
 		 * A positive short result means fs_readwrite_offset stopped at
