@@ -32,7 +32,9 @@ struct mfs4_journal_counters {
 	uint64_t commit_record_read_count;
 	uint64_t tx_commit_count;
 	uint64_t tx_commit_success_count;
+	uint64_t tx_commit_barrier_success_count;
 	uint64_t tx_abort_count;
+	uint64_t write_chunk_barrier_count;
 	uint64_t image_count_histogram[MFS4_JOURNAL_MAX_IMAGES + 1U];
 	uint64_t barrier_flush_count[4];
 	uint64_t lmfs_flush_ticks;
