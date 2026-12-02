@@ -56,16 +56,16 @@ MFS4_BENCH_BIN to the full executable path), run the matrix once per filesystem
 image, and append all samples to a common CSV. Keep a single mountpoint path,
 for example /mnt/test, while remounting each image between runs:
 
-    ./mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS3
-    ./mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS4_0
-    ./mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS4_1
+    sh mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS3
+    sh mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS4_0
+    sh mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS4_1
 
 Use the same labels exactly: MFS3, MFS4_0, and MFS4_1. The runner emits
 one initial sample followed by five warm samples by default. Override the
 number of warm samples only when intentionally collecting a different sample
 count:
 
-    MFS4_WARM_RUNS=5 ./mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS4_1
+    MFS4_WARM_RUNS=5 sh mfs4_perf_matrix.sh /tmp/mfs4-raw.csv 200 64 /mnt/test MFS4_1
 
 initial means the first benchmark invocation after the selected guest boot
 and mount; it is not a claim that host or device caches have been forcibly
