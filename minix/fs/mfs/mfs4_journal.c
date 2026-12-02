@@ -266,6 +266,12 @@ mfs4_tx_is_active(void)
 	return journal_tx.active;
 }
 
+unsigned int
+mfs4_tx_image_count(void)
+{
+	return journal_tx.active ? journal_tx.count : 0;
+}
+
 int
 mfs4_tx_note_block_delta(int delta)
 {
