@@ -351,6 +351,24 @@ test_corrupt_image_rejected_before_home_write(void)
 }
 
 static void
+test_write_chunk_and_image_soft_budget(void)
+{
+	assert(mfs4_write_tx_chunk_size(0) == 0);
+	assert(mfs4_write_tx_chunk_size(32U * 1024U) == 32U * 1024U);
+	assert(mfs4_write_tx_chunk_size(64U * 1024U) == 64U * 1024U);
+	assert(mfs4_write_tx_chunk_size(128U * 1024U) == 128U * 1024U);
+	assert(mfs4_write_tx_chunk_size(256U * 1024U) ==
+	    256U * 1024U);
+	assert(mfs4_write_tx_chunk_size(256U * 1024U + 1U) ==
+	    256U * 1024U);
+
+	assert(!mfs4_tx_image_budget_reached(0));
+	assert(!mfs4_tx_image_budget_reached(47));
+	assert(mfs4_tx_image_budget_reached(48));
+	assert(mfs4_tx_image_budget_reached(64));
+}
+
+static void
 test_dedup_limit_and_ranges(void)
 {
 	struct memory_disk disk;
@@ -372,7 +390,22 @@ test_dedup_limit_and_ranges(void)
 	    &image) == EINVAL);
 	assert(mfs4_journal_tx_get_meta(&tx, 2, MFS4_JMETA_DIRECTORY,
 	    &image) == EINVAL);
-	for (i = 1; i < MFS4_JOURNAL_MAX_IMAGES; i++)
+	for (i = 1; i < MFS4_TX_SOFT_IMAGE_LIMIT - 1; i++)
+		assert(mfs4_journal_tx_get_meta(&tx, 73 + i,
+		    MFS4_JMETA_INDIRECT, &image) == 0);
+	assert(tx.count == MFS4_TX_SOFT_IMAGE_LIMIT - 1);
+	assert(!mfs4_tx_image_budget_reached(tx.count));
+
+	/* The 48th unique image is within the journal hard limit but stops
+	 * the write loop before another logical block is processed.
+	 */
+	assert(mfs4_journal_tx_get_meta(&tx, 73 + i,
+	    MFS4_JMETA_INDIRECT, &image) == 0);
+	assert(tx.count == MFS4_TX_SOFT_IMAGE_LIMIT);
+	assert(mfs4_tx_image_budget_reached(tx.count));
+	i++;
+
+	for (; i < MFS4_JOURNAL_MAX_IMAGES; i++)
 		assert(mfs4_journal_tx_get_meta(&tx, 73 + i,
 		    MFS4_JMETA_INDIRECT, &image) == 0);
 	assert(tx.count == MFS4_JOURNAL_MAX_IMAGES);
@@ -392,6 +425,7 @@ main(void)
 	test_commit_record_replays_after_home_write_failure();
 	test_replay_after_home_flush_before_clear();
 	test_corrupt_image_rejected_before_home_write();
+	test_write_chunk_and_image_soft_budget();
 	test_dedup_limit_and_ranges();
 	puts("mfs4_journal_test: all tests passed");
 	return 0;
