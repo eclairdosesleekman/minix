@@ -742,6 +742,51 @@ efi_block_ioctl(struct open_file *f, u_long cmd, void *data)
 	case SAIOSECSIZE:
 		*(u_int *)data = bdev->bio->Media->BlockSize;
 		break;
+	case SAIOPARTSIZE:
+		/* Return the selected partition length in bytes. */
+		switch (bpart->type) {
+		case EFI_BLOCK_PART_DISKLABEL:
+			{
+				uint64_t count;
+				if ((int64_t)bpart->disklabel.part.p_size < 0 ||
+				    bpart->disklabel.secsize == 0) {
+					error = EINVAL;
+					break;
+				}
+				count = (uint64_t)bpart->disklabel.part.p_size;
+				if (count > (uint64_t)-1 /
+				    bpart->disklabel.secsize) {
+					error = EINVAL;
+					break;
+				}
+				*(uint64_t *)data = count *
+				    bpart->disklabel.secsize;
+			}
+			break;
+		case EFI_BLOCK_PART_GPT:
+			{
+				uint64_t first =
+				    le64toh(bpart->gpt.ent.ent_lba_start);
+				uint64_t last =
+				    le64toh(bpart->gpt.ent.ent_lba_end);
+				uint64_t count;
+				if (last < first || last - first == (uint64_t)-1 ||
+				    bdev->bio->Media->BlockSize == 0 ||
+				    last - first + 1 > (uint64_t)-1 /
+				    bdev->bio->Media->BlockSize) {
+					error = EINVAL;
+					break;
+				}
+				count = last - first + 1;
+				*(uint64_t *)data = count *
+				    bdev->bio->Media->BlockSize;
+			}
+			break;
+		default:
+			error = ENOTTY;
+			break;
+		}
+		break;
 	default:
 		error = ENOTTY;
 		break;

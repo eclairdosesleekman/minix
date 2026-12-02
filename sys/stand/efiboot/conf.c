@@ -44,6 +44,9 @@
 #ifdef SUPPORT_MINIXFS3
 #include <lib/libsa/minixfs3.h>
 #endif
+#ifdef SUPPORT_MINIXFS4
+#include <lib/libsa/minixfs4.h>
+#endif
 
 
 struct devsw devsw[] = {
@@ -69,6 +72,9 @@ struct fs_ops file_system[] = {
 #endif
 #ifdef SUPPORT_MINIXFS3
 	FS_OPS(minixfs3),
+#endif
+#ifdef SUPPORT_MINIXFS4
+	FS_OPS(minixfs4),
 #endif
 };
 int nfsys = __arraycount(file_system);
