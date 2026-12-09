@@ -253,14 +253,17 @@ int search_dir(
 			r = OK;
 			if (flag == IS_EMPTY) r = ENOTEMPTY;
 			else if (flag == DELETE) {
-				/* Save d_ino for recovery. */
-				t = MFS_NAME_MAX - sizeof(ino_t);
 				if (ldir_ptr->i_sp->s_version == V4) {
-					mfs4_put_le32((uint8_t *)dp +
-					    MFS4_DIRENT_NAME + t,
-					    (uint32_t)mfs4_dirent_inode(ldir_ptr, dp));
+					/*
+					 * MFS4 requires unused directory entries to have a
+					 * zeroed name field. Recovery uses the journal and
+					 * orphan list, not the legacy MFS3 name-tail hack.
+					 */
+					(void)memset(dp->mfs_d_name, 0,
+					    sizeof(dp->mfs_d_name));
 				} else {
 					/* Preserve the legacy on-disk byte order in MFS3. */
+					t = MFS_NAME_MAX - sizeof(ino_t);
 					*((ino_t *) &dp->mfs_d_name[t]) = dp->mfs_d_ino;
 				}
 				mfs4_set_dirent_inode(ldir_ptr, dp, NO_ENTRY);
